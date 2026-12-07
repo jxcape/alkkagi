@@ -358,7 +358,28 @@
   function relay(opts) {
     var N = root && root.AlkkagiNet;
     if (!N || typeof N.transport !== 'function') return null;
-    return N.transport(opts);
+    var t = N.transport(opts);
+    // net.js 의 onPeers 는 바뀔 때만 부른다. 들어간 뒤에 단 듣는 쪽은 처음 모습을 못 받으므로
+    // 여기서 먼저 듣고 마지막 모습을 기억했다가, 나중에 다는 쪽에 바로 한 번 건넨다
+    var lastPeers = null;
+    var peerFns = [];
+    t.onPeers(function (p) {
+      lastPeers = p;
+      for (var i = 0; i < peerFns.length; i++) peerFns[i](p);
+    });
+    return {
+      kind: 'relay',
+      net: t,
+      create: function () { return t.create(); },
+      join: function (code) { return t.join(code); },
+      send: function (obj) { return t.send(obj); },
+      onMessage: function (fn) { t.onMessage(fn); },
+      onPeers: function (fn) {
+        peerFns.push(fn);
+        if (lastPeers) fn(lastPeers);
+      },
+      leave: function () { t.leave(); }
+    };
   }
 
   // 화면이 쓸 창구. 공개 주소에서는 진짜 중계, 주소에 ?t=bc 가 있으면 두 창 창구(시험용)

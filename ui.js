@@ -855,26 +855,49 @@
   }
 
   // ---------- 각자 기기 ----------
+  // 각자 기기 경기 상태를 이 탭(sessionStorage)과 이 브라우저(localStorage, 24시간)에 자리별로 둔다.
+  // 탭이 지워져도 net.js 가 같은 자리로 돌려보내면 경기도 이어진다. 같은 브라우저의 두 창은 자리가 달라 섞이지 않는다
+  var NET_TTL_MS = 24 * 60 * 60 * 1000;
   function netStore(code, role) {
-    var key = 'alkkagi.net.' + code;
+    var key = 'alkkagi.net.' + code + '.' + role;
+    function read(store) {
+      try {
+        var raw = store && store.getItem(key);
+        var o = raw ? JSON.parse(raw) : null;
+        if (!o || o.role !== role || !o.state) return null;
+        if (o.at && Date.now() - o.at > NET_TTL_MS) return null;
+        return o;
+      } catch (e) {
+        return null;
+      }
+    }
+    function stores() {
+      var out = [];
+      try { out.push(window.sessionStorage); } catch (e) { /* 막힘 */ }
+      try { out.push(window.localStorage); } catch (e) { /* 막힘 */ }
+      return out;
+    }
     return {
       load: function () {
-        try {
-          var raw = window.sessionStorage.getItem(key);
-          var o = raw ? JSON.parse(raw) : null;
-          return o && o.role === role ? o : null;
-        } catch (e) {
-          return null;
+        var list = stores();
+        for (var i = 0; i < list.length; i++) {
+          var o = read(list[i]);
+          if (o) return o;
         }
+        return null;
       },
       save: function (o) {
-        try {
-          o.role = role;
-          window.sessionStorage.setItem(key, JSON.stringify(o));
-        } catch (e) { /* 저장이 막혀도 경기는 된다 */ }
+        o.role = role;
+        o.at = Date.now();
+        var text = JSON.stringify(o);
+        stores().forEach(function (st) {
+          try { st.setItem(key, text); } catch (e) { /* 저장이 막혀도 경기는 된다 */ }
+        });
       },
       clear: function () {
-        try { window.sessionStorage.removeItem(key); } catch (e) { /* 없어도 된다 */ }
+        stores().forEach(function (st) {
+          try { st.removeItem(key); } catch (e) { /* 없어도 된다 */ }
+        });
       }
     };
   }

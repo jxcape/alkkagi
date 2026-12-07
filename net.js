@@ -16,7 +16,10 @@
  *   net.onState((state, info) => {});        // 새로 들어왔거나 놓친 것이 있을 때 상대의 최신 상태
  *
  * 새로 고침이나 화면을 껐다 켠 뒤에는 같은 방 코드로 joinRoom을 다시 부르면 같은 자리로
- * 돌아온다(이 탭의 sessionStorage에 내 자리 표가 있다). 그동안 못 받은 것은 상대의
+ * 돌아온다. 내 자리 표는 이 탭의 sessionStorage와, 방 코드별로 이 브라우저의 localStorage에
+ * 둔다(24시간). 탭이 지워져 sessionStorage를 잃어도 같은 링크를 다시 열면 localStorage의 자리
+ * 표로 돌아온다. 같은 브라우저의 다른 창이 그 자리를 쓰는 중이면 가져가지 않는다(Web Locks로
+ * 가린다. 이것이 없는 브라우저에서는 localStorage의 자리 표를 쓰지 않는다). 그동안 못 받은 것은 상대의
  * getState()가 돌려준 최신 상태 하나로 받는다. getState는 내가 지금까지 보낸 것이 다
  * 반영된 상태를 돌려주어야 한다.
  *
@@ -102,6 +105,68 @@
     } catch (e) {
       return null;
     }
+  }
+
+  function localStore() {
+    try {
+      var s = root && root.localStorage;
+      if (!s) return null;
+      var k = '__alkkagi_net_probe';
+      s.setItem(k, '1');
+      s.removeItem(k);
+      return s;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function lockManager() {
+    try {
+      var l = root && root.navigator && root.navigator.locks;
+      return l && typeof l.request === 'function' ? l : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // 이름 붙은 잠금을 잡는다. 잡으면 푸는 함수를, 못 잡으면 null을 돌려준다.
+  // waitMs가 0이면 비어 있을 때만 잡고, 아니면 그만큼 기다려 본다. 창이 닫히면 브라우저가 푼다.
+  function holdLock(locks, name, waitMs) {
+    return new Promise(function (resolve) {
+      var opts = {};
+      var timer = null;
+      if (waitMs > 0 && typeof AbortController !== 'undefined') {
+        var ctrl = new AbortController();
+        opts.signal = ctrl.signal;
+        timer = setTimeout(function () {
+          ctrl.abort();
+        }, waitMs);
+      } else {
+        opts.ifAvailable = true;
+      }
+      try {
+        Promise.resolve(
+          locks.request(name, opts, function (lock) {
+            clearTimeout(timer);
+            if (!lock) {
+              resolve(null);
+              return null;
+            }
+            return new Promise(function (release) {
+              resolve(function () {
+                release();
+              });
+            });
+          })
+        ).catch(function () {
+          clearTimeout(timer);
+          resolve(null);
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        resolve(null);
+      }
+    });
   }
 
   // ---------------------------------------------------------------- MQTT 3.1.1 (웹소켓)
@@ -397,7 +462,11 @@
     this.makeCode = opts.makeCode || makeCode;
     this.prefix = opts.prefix || TOPIC_PREFIX;
     this.WebSocket = opts.WebSocket || null;
-    this.storage = opts.storage !== undefined ? opts.storage : sessionStore();
+    this.storage = opts.storage !== undefined ? opts.storage : sessionStore(); // 이 탭
+    this.local = opts.local !== undefined ? opts.local : localStore(); // 이 브라우저
+    this.locks = opts.locks !== undefined ? opts.locks : lockManager();
+    this.seatTtlMs = opts.seatTtlMs || ROOM_TTL_MS;
+    this._release = null;
     this.hbMs = opts.heartbeatMs || 8000;
     this.awayMs = opts.awayMs || 20000;
     this.gapMs = opts.gapMs || 1500;
@@ -598,19 +667,27 @@
     this._answered = {};
     this._gapUpTo = {};
     this._syncAt = {};
-    this._load(fresh);
-    this.links = this.relays.map(function (r) {
-      return { url: r.url, relay: r, link: null, up: false, tries: 0, timer: null, error: null };
+    this.links = [];
+    var token = (this._openToken = {});
+    return this._claim(fresh).then(function () {
+      if (self.closed || self._openToken !== token) {
+        if (self._release) self._release();
+        self._release = null;
+        throw netError('CLOSED', '들어가는 중에 나갔다');
+      }
+      self.links = self.relays.map(function (r) {
+        return { url: r.url, relay: r, link: null, up: false, tries: 0, timer: null, error: null };
+      });
+      var firstUp = new Promise(function (resolve, reject) {
+        self._firstUp = resolve;
+        self._allFailed = reject;
+      });
+      self.links.forEach(function (L, i) {
+        self._connect(i);
+      });
+      self._watchVisibility();
+      return firstUp;
     });
-    var firstUp = new Promise(function (resolve, reject) {
-      self._firstUp = resolve;
-      self._allFailed = reject;
-    });
-    this.links.forEach(function (L, i) {
-      self._connect(i);
-    });
-    this._watchVisibility();
-    return firstUp;
   };
 
   Room.prototype._connect = function (i) {
@@ -717,6 +794,8 @@
       if (L.link) L.link.close(graceful);
     });
     this.links = [];
+    if (this._release) this._release(); // 이 자리를 같은 브라우저의 다른 창이 쓸 수 있게 한다
+    this._release = null;
     if (this._onVisible && root && root.document) {
       root.document.removeEventListener('visibilitychange', this._onVisible);
       if (root.removeEventListener) root.removeEventListener('online', this._onVisible);
@@ -802,10 +881,18 @@
     this._seen(m.f, i, m.c);
     switch (m.k) {
       case 'hi':
-        this._pubVia(this.links[i], { k: 'yo', f: this.me, c: this.conn, s: this.seq }, 0);
+        // g: 내가 그 사람에게서 받은 마지막 번호. 그 사람의 보낸 수가 뒤로 가지 않게 한다
+        this._pubVia(
+          this.links[i],
+          { k: 'yo', f: this.me, c: this.conn, s: this.seq, to: m.f, g: this.next[m.f] === undefined ? undefined : this.next[m.f] - 1 },
+          0
+        );
         this._behind(m.f, m.s);
         break;
       case 'yo':
+        if (m.to === this.me) this._catchUpSeq(m.g);
+        this._behind(m.f, m.s);
+        break;
       case 'hb':
         this._behind(m.f, m.s);
         break;
@@ -1037,6 +1124,7 @@
       this._drain(id);
       return; // 이미 다 받은 상태다
     }
+    this._catchUpSeq(m.g);
     this.next[id] = m.s + 1;
     clearTimeout(this._gapTimers[id]);
     delete this._gapTimers[id];
@@ -1045,42 +1133,155 @@
     this._drain(id);
   };
 
-  // ------------------------------------------------ 안쪽: 자리 표 (이 탭에만 남는다)
+  // ------------------------------------------------ 안쪽: 자리 표
+  // 이 탭(sessionStorage)에는 { id, seq, role, guest, t } 하나, 이 브라우저(localStorage)에는
+  // 방 코드별로 { seats: [...] }를 둔다. t가 24시간 지난 것은 버린다.
+
+  var KEY_PREFIX = 'alkkagi-net:';
 
   Room.prototype._key = function () {
-    return 'alkkagi-net:' + this.code;
+    return KEY_PREFIX + this.code;
   };
 
-  Room.prototype._load = function (fresh) {
-    var saved = null;
-    if (!fresh && this.storage) {
-      try {
-        saved = parse(this.storage.getItem(this._key()));
-      } catch (e) {
-        saved = null;
+  Room.prototype._lockName = function (id) {
+    return KEY_PREFIX + this.code + ':' + id;
+  };
+
+  function readJSON(store, key) {
+    if (!store) return null;
+    try {
+      return parse(store.getItem(key));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  Room.prototype._fresh = function (seat, now) {
+    return !!seat && typeof seat.id === 'string' && typeof seat.t === 'number' && now - seat.t < this.seatTtlMs;
+  };
+
+  Room.prototype._localSeats = function (now) {
+    var self = this;
+    var box = readJSON(this.local, this._key());
+    var seats = box && Array.isArray(box.seats) ? box.seats : [];
+    var rank = { host: 0, guest: 1 };
+    return seats
+      .filter(function (x) {
+        return self._fresh(x, now);
+      })
+      .sort(function (a, b) {
+        var ra = a.role in rank ? rank[a.role] : 2;
+        var rb = b.role in rank ? rank[b.role] : 2;
+        return ra - rb || b.t - a.t;
+      });
+  };
+
+  // 이 브라우저에 남은 다른 방의 자리 표 중 24시간 지난 것을 지운다.
+  Room.prototype._sweepLocal = function (now) {
+    var store = this.local;
+    if (!store) return;
+    try {
+      var keys = [];
+      for (var i = 0; i < store.length; i++) {
+        var k = store.key(i);
+        if (k && k.indexOf(KEY_PREFIX) === 0) keys.push(k);
+      }
+      for (var j = 0; j < keys.length; j++) {
+        var box = readJSON(store, keys[j]);
+        var self = this;
+        var live = box && Array.isArray(box.seats)
+          ? box.seats.filter(function (x) {
+              return self._fresh(x, now);
+            })
+          : [];
+        if (!live.length) store.removeItem(keys[j]);
+        else if (live.length !== box.seats.length) store.setItem(keys[j], JSON.stringify({ v: 1, seats: live }));
+      }
+    } catch (e) {}
+  };
+
+  // 내 자리를 정한다. 이 탭의 자리 표가 먼저이고(새로 고침), 없으면 이 브라우저의 자리 표 중
+  // 다른 창이 쓰지 않는 것(탭이 지워진 뒤), 그것도 없으면 새 번호다.
+  Room.prototype._claim = function (fresh) {
+    var self = this;
+    var now = Date.now();
+    this._sweepLocal(now);
+    var cands = [];
+    if (!fresh) {
+      var mine = readJSON(this.storage, this._key());
+      if (this._fresh(mine, now)) cands.push({ seat: mine, wait: 3000 }); // 새로 고침: 앞 페이지가 잠금을 풀 때까지 조금 기다린다
+      if (this.locks) {
+        this._localSeats(now).forEach(function (x) {
+          if (!cands.some(function (c) {
+            return c.seat.id === x.id;
+          })) cands.push({ seat: x, wait: 500 }); // 방금 닫힌 창이 잠금을 풀 시간을 조금 준다
+        });
       }
     }
-    if (saved && typeof saved.id === 'string') {
-      this.me = saved.id;
-      this.seq = saved.seq || 0;
-      this.savedRole = saved.role || null;
-      this.savedGuest = saved.guest || null;
-    } else {
-      this.me = rid(12);
-      this.seq = 0;
-      this.savedRole = null;
-      this.savedGuest = null;
+    function adopt(seat) {
+      self.me = seat.id;
+      self.seq = seat.seq || 0;
+      self.savedRole = seat.role || null;
+      self.savedGuest = seat.guest || null;
+    }
+    function brandNew() {
+      adopt({ id: rid(12), seq: 0 });
+    }
+    if (!this.locks) {
+      // 잠금이 없는 브라우저: 다른 창이 쓰는지 알 수 없으니 이 탭의 자리 표만 쓴다
+      if (cands.length) adopt(cands[0].seat);
+      else brandNew();
+      return Promise.resolve();
+    }
+    var i = 0;
+    function tryNext() {
+      if (i >= cands.length) {
+        brandNew();
+        return holdLock(self.locks, self._lockName(self.me), 0).then(function (release) {
+          self._release = release;
+        });
+      }
+      var c = cands[i++];
+      return holdLock(self.locks, self._lockName(c.seat.id), c.wait).then(function (release) {
+        if (!release) return tryNext(); // 같은 브라우저의 다른 창이 쓰는 중
+        self._release = release;
+        adopt(c.seat);
+      });
+    }
+    return tryNext();
+  };
+
+  // 상대가 나에게서 받은 번호가 내 보낸 수보다 크면 따라간다(저장이 덜 된 채로 탭이 지워졌을 때).
+  Room.prototype._catchUpSeq = function (got) {
+    if (typeof got === 'number' && got > this.seq) {
+      this.seq = got;
+      this._save();
     }
   };
 
   Room.prototype._save = function () {
-    if (!this.storage || !this.code) return;
-    try {
-      this.storage.setItem(
-        this._key(),
-        JSON.stringify({ id: this.me, seq: this.seq, role: this.role, guest: this.roster ? this.roster.guest : null })
-      );
-    } catch (e) {}
+    if (!this.code || !this.me) return;
+    var now = Date.now();
+    var seat = { id: this.me, seq: this.seq, role: this.role, guest: this.roster ? this.roster.guest : null, t: now };
+    if (this.storage) {
+      try {
+        this.storage.setItem(this._key(), JSON.stringify(seat));
+      } catch (e) {}
+    }
+    if (this.local) {
+      var self = this;
+      var others = this._localSeats(now)
+        .filter(function (x) {
+          return x.id !== self.me;
+        })
+        .sort(function (a, b) {
+          return a.t - b.t;
+        });
+      var seats = others.concat([seat]).slice(-8); // 가장 최근 8개만 남긴다
+      try {
+        this.local.setItem(this._key(), JSON.stringify({ v: 1, seats: seats }));
+      } catch (e) {}
+    }
   };
 
   // ------------------------------------------------ 안쪽: 기다리기와 알림
