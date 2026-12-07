@@ -1,0 +1,1107 @@
+/*
+ * 화면 그리기와 손가락 입력. 규칙과 물리는 game.js(window.Alkkagi)에 있다.
+ * 화면은 사람이 한 일을 자료 한 덩어리로 만들어 넘기기만 한다(submit).
+ *   한 기기: Alkkagi.act 에 바로 넣는다
+ *   각자 기기: online.js 의 Session.act 에 넣고, Session 이 상대에게 보낸다
+ */
+(function () {
+  'use strict';
+  var A = window.Alkkagi;
+  var NET = window.AlkkagiTransport;
+  var O = window.AlkkagiOnline;
+  var NAMES = ['흑', '백'];
+  var STORE_KEY = 'alkkagi.settings.v1';
+  var MIN_HIT_PX = 22; // 누르는 범위 반지름. 지름 44px 아래로 내려가지 않는다
+  var ARM_MOVE_PX = 8; // 이만큼 움직여야 당기기로 본다
+  var BAR_SPACE = 86; // 판 위아래에 사람 띠와 당길 여백으로 비워 두는 최소 높이(px)
+
+  function $(id) { return document.getElementById(id); }
+  var canvas = $('board');
+  var g = canvas.getContext('2d');
+  var stage = $('stage');
+
+  // ---------- 설정 저장(없어도 게임은 된다) ----------
+  var storageOk = true;
+  function loadSettings() {
+    try {
+      var raw = window.localStorage.getItem(STORE_KEY);
+      if (raw) return A.sanitizeSettings(JSON.parse(raw));
+    } catch (e) {
+      storageOk = false;
+    }
+    return A.sanitizeSettings(A.DEFAULT_SETTINGS);
+  }
+  function saveSettings() {
+    try {
+      window.localStorage.setItem(STORE_KEY, JSON.stringify(settings));
+      storageOk = true;
+    } catch (e) {
+      storageOk = false;
+    }
+  }
+  var settings = loadSettings();
+
+  // ---------- 화면 상태 ----------
+  var ui = {
+    screen: 'title', // 'title' | 'match' | 'sandbox' | 'online'
+    m: null,
+    session: null, // 각자 기기 경기
+    net: null, // { code, role, link, connecting }
+    flip: false, // 백 쪽 화면은 판을 반 바퀴 돌려 그린다
+    drag: null,
+    placing: null,
+    effects: [],
+    resultShown: false,
+    resultTimer: null,
+    sig: ''
+  };
+  var L = { w: 390, h: 600, dpr: 1, scale: 1, ox: 0, oy: 0 };
+
+  function randomSeed() { return Math.floor(Math.random() * 4294967296); }
+
+  function josa(word, withFinal, withoutFinal) {
+    var ch = word.charCodeAt(word.length - 1);
+    if (ch < 0xac00 || ch > 0xd7a3) return word + withoutFinal;
+    return word + ((ch - 0xac00) % 28 ? withFinal : withoutFinal);
+  }
+
+  function online() { return ui.screen === 'online'; }
+  function myPlayer() { return online() && ui.session ? ui.session.me : null; }
+
+  // 사람이 한 일 하나를 넘긴다
+  function submit(action) {
+    if (online()) return ui.session ? ui.session.act(action) : { ok: false };
+    if (!ui.m) return { ok: false };
+    return A.act(ui.m, action);
+  }
+
+  // 이 화면에서 p 쪽을 만질 수 있나
+  function canControl(p) {
+    if (!online()) return true;
+    var s = ui.session;
+    return !!(s && s.me === p && s.canAct());
+  }
+
+  // ---------- 판 크기 ----------
+  function resize() {
+    var rect = stage.getBoundingClientRect();
+    var dpr = Math.min(window.devicePixelRatio || 1, 3);
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    var scale = Math.min((rect.width - 20) / A.W, (rect.height - 2 * BAR_SPACE) / A.H);
+    scale = Math.max(scale, 0.3);
+    L = {
+      w: rect.width,
+      h: rect.height,
+      dpr: dpr,
+      scale: scale,
+      ox: (rect.width - A.W * scale) / 2,
+      oy: (rect.height - A.H * scale) / 2
+    };
+  }
+
+  // 화면 좌표 <-> 판 좌표. 백 쪽 화면은 반 바퀴 돌아 있다
+  function toWorld(cx, cy) {
+    var r = canvas.getBoundingClientRect();
+    var x = (cx - r.left - L.ox) / L.scale;
+    var y = (cy - r.top - L.oy) / L.scale;
+    return ui.flip ? { x: A.W - x, y: A.H - y } : { x: x, y: y };
+  }
+  function toClient(x, y) {
+    var r = canvas.getBoundingClientRect();
+    if (ui.flip) { x = A.W - x; y = A.H - y; }
+    return { x: r.left + L.ox + x * L.scale, y: r.top + L.oy + y * L.scale };
+  }
+  function hitRadiusWorld(s) {
+    return Math.max(s.r * L.scale + 6, MIN_HIT_PX) / L.scale;
+  }
+  function nearestStone(w, filter) {
+    var best = null;
+    var bestD = Infinity;
+    ui.m.stones.forEach(function (s) {
+      if (!s.alive || !filter(s)) return;
+      var d = Math.hypot(s.x - w.x, s.y - w.y);
+      if (d <= hitRadiusWorld(s) && d < bestD) { best = s; bestD = d; }
+    });
+    return best;
+  }
+
+  // ---------- 손가락 ----------
+  function onDown(e) {
+    var m = ui.m;
+    if (!m || ui.drag) return;
+    var w = toWorld(e.clientX, e.clientY);
+    if (ui.placing && m.phase === 'pick') {
+      var p = m.pick.player;
+      if (!canControl(p)) return;
+      var free = A.freeStoneSlots(m, p);
+      var target = nearestStone(w, function (s) { return s.owner === p && free.indexOf(s.idx) >= 0; });
+      if (target) {
+        var id = ui.placing;
+        ui.placing = null;
+        submit({ type: 'pick', player: p, id: id, stone: target.idx });
+      }
+      return;
+    }
+    if (m.phase !== 'aim' || !canControl(m.turn)) return;
+    var s = nearestStone(w, function (st) { return st.owner === m.turn; });
+    if (!s) return;
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 없어도 된다 */ }
+    ui.drag = { pointerId: e.pointerId, stoneId: s.id, sx: e.clientX, sy: e.clientY, fx: w.x, fy: w.y, armed: false };
+    stage.classList.add('dragging'); // 당기는 손가락이 띠 위로 가도 보이게 띠를 흐리게
+  }
+
+  function onMove(e) {
+    var d = ui.drag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    e.preventDefault();
+    var w = toWorld(e.clientX, e.clientY);
+    d.fx = w.x;
+    d.fy = w.y;
+    if (!d.armed && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > ARM_MOVE_PX) d.armed = true;
+  }
+
+  function aimOf(d) {
+    var s = ui.m.stones[d.stoneId];
+    var px = d.fx - s.x;
+    var py = d.fy - s.y;
+    var len = Math.hypot(px, py);
+    var cancel = !d.armed || len <= s.r; // 돌 위로 되돌려 놓으면 취소
+    var k = cancel ? 0 : Math.min(1, Math.max(0.02, (len - s.r) / (A.CONST.MAX_PULL - s.r)));
+    return { s: s, px: px, py: py, len: len, cancel: cancel, k: k };
+  }
+
+  function endDrag() {
+    ui.drag = null;
+    stage.classList.remove('dragging');
+  }
+
+  function onUp(e) {
+    var d = ui.drag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    e.preventDefault();
+    var m = ui.m;
+    var w = toWorld(e.clientX, e.clientY);
+    d.fx = w.x;
+    d.fy = w.y;
+    if (!d.armed && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > ARM_MOVE_PX) d.armed = true;
+    var aim = aimOf(d);
+    endDrag();
+    if (aim.cancel || !m || m.phase !== 'aim') return;
+    submit({ type: 'flick', player: m.turn, stone: aim.s.idx, dx: -aim.px, dy: -aim.py, strength: aim.k });
+  }
+
+  function onCancel(e) {
+    if (ui.drag && e.pointerId === ui.drag.pointerId) endDrag();
+  }
+
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerup', onUp);
+  canvas.addEventListener('pointercancel', onCancel);
+
+  // ---------- 알림과 효과 ----------
+  function toast(text, color) {
+    var box = $('toasts');
+    var el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = text;
+    if (color) el.style.setProperty('--c', color);
+    box.appendChild(el);
+    while (box.children.length > 3) box.removeChild(box.firstChild);
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 1800);
+  }
+  function clearToasts() { $('toasts').innerHTML = ''; }
+
+  function effect(kind, props) {
+    props.kind = kind;
+    props.start = performance.now();
+    ui.effects.push(props);
+  }
+
+  // 차례 알림 글. 각자 기기에서는 "내 차례", "상대 차례"
+  function turnText(p) {
+    var me = myPlayer();
+    if (me === null) return NAMES[p] + ' 차례';
+    return p === me ? '내 차례' : '상대 차례';
+  }
+  function firstText(p) {
+    var me = myPlayer();
+    if (me === null) return NAMES[p] + ' 먼저';
+    return p === me ? '내가 먼저' : '상대가 먼저';
+  }
+
+  function handleEvents(evts) {
+    var m = ui.m;
+    var falls = [0, 0];
+    var later = [];
+    evts.forEach(function (e) {
+      switch (e.type) {
+        case 'out':
+          effect('fall', { x: e.x, y: e.y, vx: e.vx || 0, vy: e.vy || 0, r: e.r, owner: e.player, aug: e.aug, dur: 650 });
+          break;
+        case 'fall':
+          falls[e.player]++;
+          effect('cross', { x: e.x, y: e.y, dur: 1100 });
+          break;
+        case 'saved':
+          effect('saved', { x: e.x, y: e.y, dur: 1000 });
+          break;
+        case 'hit':
+          effect('hit', { x: e.x, y: e.y, p: e.power, dur: 260 });
+          break;
+        case 'blast':
+          effect('blast', { x: e.x, y: e.y, r: e.r, dur: 520 });
+          break;
+        case 'augment':
+          toast(NAMES[e.player] + ' · ' + e.text, A.BY_ID[e.id] ? A.BY_ID[e.id].color : null);
+          break;
+        case 'picked':
+          later.push([josa(NAMES[e.player], '이', '가') + ' ' + josa(A.BY_ID[e.id].name, '을', '를') + ' 골랐다', A.BY_ID[e.id].color]);
+          break;
+        case 'turn':
+          if (ui.screen !== 'match' && !online()) break;
+          if (e.roundStart) later.push([m.round + '판 시작 · ' + firstText(e.player), '#ffcc33']);
+          else if (!e.extra) later.push([turnText(e.player), '#ffcc33']);
+          break;
+        default:
+          break;
+      }
+    });
+    for (var p = 0; p < 2; p++) {
+      if (falls[p]) toast(NAMES[p] + ' 돌 ' + falls[p] + '개 탈락', p === 0 ? '#9aa0aa' : '#ffffff');
+    }
+    later.forEach(function (t) { toast(t[0], t[1]); });
+  }
+
+  // 판이 끝나면 조금 뒤에 결과 창을 띄운다(마지막 돌이 떨어지는 것을 보이게)
+  function watchResult() {
+    var m = ui.m;
+    var over = m && (m.phase === 'roundOver' || m.phase === 'matchOver');
+    if (!over) {
+      if (ui.resultShown) { ui.resultShown = false; ui.sig = ''; }
+      if (ui.resultTimer) { clearTimeout(ui.resultTimer); ui.resultTimer = null; }
+      return;
+    }
+    if (ui.resultShown || ui.resultTimer) return;
+    ui.resultTimer = setTimeout(function () {
+      ui.resultTimer = null;
+      if (ui.m && (ui.m.phase === 'roundOver' || ui.m.phase === 'matchOver')) {
+        ui.resultShown = true;
+        ui.sig = '';
+      }
+    }, 900);
+  }
+
+  // ---------- 그리기 ----------
+  function drawBoard() {
+    var gr = g.createLinearGradient(0, 0, A.W, A.H);
+    gr.addColorStop(0, '#e4bd74');
+    gr.addColorStop(1, '#cd9c52');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, A.W, A.H);
+    g.strokeStyle = 'rgba(80, 50, 18, 0.32)';
+    g.lineWidth = 1 / L.scale;
+    var n = 19;
+    var sx = A.W / n;
+    var sy = A.H / n;
+    g.beginPath();
+    for (var i = 0; i < n; i++) {
+      g.moveTo((i + 0.5) * sx, sy * 0.5);
+      g.lineTo((i + 0.5) * sx, A.H - sy * 0.5);
+      g.moveTo(sx * 0.5, (i + 0.5) * sy);
+      g.lineTo(A.W - sx * 0.5, (i + 0.5) * sy);
+    }
+    g.stroke();
+    g.strokeStyle = 'rgba(80, 50, 18, 0.55)';
+    g.lineWidth = 2.5 / L.scale;
+    g.beginPath();
+    g.moveTo(0, A.H / 2);
+    g.lineTo(A.W, A.H / 2);
+    g.stroke();
+    g.strokeStyle = '#6e4a1f';
+    g.lineWidth = 3 / L.scale;
+    g.strokeRect(0, 0, A.W, A.H);
+  }
+
+  function drawStone(st, alpha, mul) {
+    var r = st.r * (mul === undefined ? 1 : mul);
+    if (r <= 0.5) return;
+    g.save();
+    g.globalAlpha = alpha === undefined ? 1 : alpha;
+    g.translate(st.x, st.y);
+    if (ui.flip) g.rotate(Math.PI); // 돌의 그림자, 빛, 글자는 화면 방향 그대로
+    g.fillStyle = 'rgba(0,0,0,0.35)';
+    g.beginPath();
+    g.arc(1.5, 2.5, r, 0, Math.PI * 2);
+    g.fill();
+    var gr = g.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.1, 0, 0, r);
+    if (st.owner === 0) {
+      gr.addColorStop(0, '#6d717b');
+      gr.addColorStop(1, '#111216');
+    } else {
+      gr.addColorStop(0, '#ffffff');
+      gr.addColorStop(1, '#d3d2ca');
+    }
+    g.fillStyle = gr;
+    g.beginPath();
+    g.arc(0, 0, r, 0, Math.PI * 2);
+    g.fill();
+    if (st.owner === 1) {
+      g.strokeStyle = '#8f8e86';
+      g.lineWidth = 1.2;
+      g.stroke();
+    }
+    if (st.aug && A.BY_ID[st.aug] && r > 6) {
+      var a = A.BY_ID[st.aug];
+      g.strokeStyle = a.color;
+      g.lineWidth = Math.max(3.5, r * 0.18);
+      g.beginPath();
+      g.arc(0, 0, Math.max(0.5, r - g.lineWidth / 2 + 0.5), 0, Math.PI * 2);
+      g.stroke();
+      if (a.mark) {
+        g.fillStyle = a.color;
+        g.font = '800 ' + Math.round(r * 0.95) + 'px -apple-system, "Apple SD Gothic Neo", sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(a.mark, 0, r * 0.06);
+      }
+    }
+    g.restore();
+  }
+
+  function ring(x, y, r, color, width, dash) {
+    if (!(r > 0)) return;
+    g.save();
+    g.strokeStyle = color;
+    g.lineWidth = width;
+    if (dash) g.setLineDash(dash);
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.stroke();
+    g.restore();
+  }
+
+  function bombArmed(m, p) {
+    return A.augmentStatus(m, p).some(function (a) { return a.id === 'bomb' && a.toggle && a.toggle.on && a.status !== '이번 판 씀'; });
+  }
+
+  function drawAim(now) {
+    var d = ui.drag;
+    var aim = aimOf(d);
+    var s = aim.s;
+    var u = 1 / L.scale;
+    var up = ui.flip ? 1 : -1; // 화면 위쪽
+    g.save();
+    g.setLineDash([6 * u, 5 * u]);
+    g.strokeStyle = aim.cancel ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.85)';
+    g.lineWidth = 2 * u;
+    g.beginPath();
+    g.moveTo(s.x, s.y);
+    g.lineTo(d.fx, d.fy);
+    g.stroke();
+    g.setLineDash([]);
+    ring(d.fx, d.fy, 9 * u, aim.cancel ? 'rgba(255,255,255,0.4)' : '#fff', 2 * u);
+    if (aim.cancel) {
+      ring(s.x, s.y, s.r + 4, 'rgba(255,255,255,0.6)', 2 * u, [4 * u, 4 * u]);
+      label(d.armed ? '놓으면 취소' : '뒤로 당기세요', s.x, s.y + up * (s.r + 16 * u), '#fff');
+      g.restore();
+      return;
+    }
+    var dx = -aim.px / aim.len;
+    var dy = -aim.py / aim.len;
+    var len = 30 + aim.k * 190 * Math.min(s.flick, 1.6);
+    var color = 'hsl(' + Math.round(120 - 120 * aim.k) + ', 85%, 55%)';
+    var x0 = s.x + dx * (s.r + 4);
+    var y0 = s.y + dy * (s.r + 4);
+    var x1 = x0 + dx * len;
+    var y1 = y0 + dy * len;
+    g.strokeStyle = color;
+    g.lineWidth = 6 * u;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.lineTo(x1, y1);
+    g.stroke();
+    var ah = 14 * u;
+    g.fillStyle = color;
+    g.beginPath();
+    g.moveTo(x1 + dx * ah, y1 + dy * ah);
+    g.lineTo(x1 - dy * ah * 0.7, y1 + dx * ah * 0.7);
+    g.lineTo(x1 + dy * ah * 0.7, y1 - dx * ah * 0.7);
+    g.closePath();
+    g.fill();
+    ring(s.x, s.y, s.r + 5, color, 3 * u);
+    if (bombArmed(ui.m, s.owner)) {
+      var pulse = 0.5 + 0.5 * Math.sin(now / 120);
+      ring(s.x, s.y, s.r + 10, 'rgba(224,66,47,' + (0.5 + 0.5 * pulse) + ')', 3 * u, [5 * u, 4 * u]);
+    }
+    label(Math.round(aim.k * 100) + '%', d.fx, d.fy + up * 24 * u, color);
+    g.restore();
+  }
+
+  function label(text, x, y, color) {
+    var u = 1 / L.scale;
+    g.save();
+    g.translate(x, y);
+    if (ui.flip) g.rotate(Math.PI);
+    g.font = '800 ' + 15 * u + 'px -apple-system, "Apple SD Gothic Neo", sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineWidth = 4 * u;
+    g.strokeStyle = 'rgba(0,0,0,0.75)';
+    g.strokeText(text, 0, 0);
+    g.fillStyle = color;
+    g.fillText(text, 0, 0);
+    g.restore();
+  }
+
+  function drawEffects(now) {
+    var u = 1 / L.scale;
+    ui.effects = ui.effects.filter(function (f) { return now - f.start < f.dur; });
+    ui.effects.forEach(function (f) {
+      // 효과는 프레임 도중에 생겨서 시작 시각이 프레임 시각보다 늦을 수 있다
+      var t = Math.max(0, (now - f.start) / f.dur);
+      if (f.kind === 'fall') {
+        var sec = Math.max(0, now - f.start) / 1000;
+        drawStone({ x: f.x + f.vx * sec * 0.25, y: f.y + f.vy * sec * 0.25, r: f.r, owner: f.owner, aug: f.aug }, 1 - t, 1 - 0.7 * t);
+      } else if (f.kind === 'cross') {
+        g.save();
+        g.globalAlpha = 1 - t;
+        g.strokeStyle = '#ff4d3a';
+        g.lineWidth = 4 * u;
+        var k = 9 * u;
+        var cx = Math.min(Math.max(f.x, 4 * u), A.W - 4 * u);
+        var cy = Math.min(Math.max(f.y, 4 * u), A.H - 4 * u);
+        g.beginPath();
+        g.moveTo(cx - k, cy - k);
+        g.lineTo(cx + k, cy + k);
+        g.moveTo(cx + k, cy - k);
+        g.lineTo(cx - k, cy + k);
+        g.stroke();
+        g.restore();
+      } else if (f.kind === 'hit') {
+        ring(f.x, f.y, (4 + 16 * t) * u * (0.6 + f.p), 'rgba(255,255,255,' + (0.8 * (1 - t)) + ')', 2.5 * u);
+      } else if (f.kind === 'blast') {
+        g.save();
+        g.fillStyle = 'rgba(255, 120, 40,' + 0.45 * (1 - t) + ')';
+        g.beginPath();
+        g.arc(f.x, f.y, f.r * Math.min(1, t * 1.6), 0, Math.PI * 2);
+        g.fill();
+        g.restore();
+        ring(f.x, f.y, f.r * Math.min(1, t * 1.6), 'rgba(224,66,47,' + (1 - t) + ')', 5 * u);
+      } else if (f.kind === 'saved') {
+        ring(f.x, f.y, 22 + 18 * t, 'rgba(46,158,91,' + (1 - t) + ')', 5 * u);
+      }
+    });
+  }
+
+  function draw(now) {
+    g.setTransform(L.dpr, 0, 0, L.dpr, 0, 0);
+    g.fillStyle = '#14171c';
+    g.fillRect(0, 0, L.w, L.h);
+    var m = ui.m;
+    if (!m) return;
+    g.save();
+    g.translate(L.ox, L.oy);
+    g.scale(L.scale, L.scale);
+    g.fillStyle = 'rgba(0,0,0,0.45)';
+    g.fillRect(5, 9, A.W, A.H); // 판 그림자(화면 방향)
+    if (ui.flip) {
+      g.translate(A.W, A.H);
+      g.rotate(Math.PI);
+    }
+    drawBoard();
+    var u = 1 / L.scale;
+    var pulse = 0.5 + 0.5 * Math.sin(now / 260);
+    // 차례인 사람 돌에 금색 테
+    if (m.phase === 'aim' && !ui.drag) {
+      m.stones.forEach(function (s) {
+        if (s.alive && s.owner === m.turn) ring(s.x, s.y, s.r + 4 + 2 * pulse, 'rgba(255,204,51,' + (0.45 + 0.45 * pulse) + ')', 3 * u);
+      });
+    }
+    // 돌에 붙일 증강을 고르는 중이면 붙일 수 있는 돌에 점선 테
+    if (ui.placing && m.phase === 'pick') {
+      var free = A.freeStoneSlots(m, m.pick.player);
+      var col = A.BY_ID[ui.placing].color;
+      m.stones.forEach(function (s) {
+        if (s.alive && s.owner === m.pick.player && free.indexOf(s.idx) >= 0) ring(s.x, s.y, s.r + 6, col, 3.5 * u, [6 * u, 4 * u]);
+      });
+    }
+    m.stones.forEach(function (s) { if (s.alive) drawStone(s); });
+    drawEffects(now);
+    if (ui.drag && m.phase === 'aim') drawAim(now);
+    g.restore();
+  }
+
+  // ---------- 글자 영역 ----------
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; });
+  }
+
+  function chipHtml(a, p, interactive) {
+    var where = a.stone !== null && a.stone !== undefined ? ' ' + (a.stone + 1) + '번 돌' : '';
+    var html = '<span class="chip" style="--c:' + a.color + '"><b>' + esc(a.name) + '</b>' + esc(where) + (a.status ? ' <span class="st">' + esc(a.status) + '</span>' : '') + '</span>';
+    if (a.toggle && interactive) {
+      html += '<button class="chip-btn' + (a.toggle.on ? ' on' : '') + '" style="--c:' + a.color + '" data-toggle="' + a.id + '" data-player="' + p + '">' + esc(a.toggle.label) + (a.toggle.on ? ' 켜짐' : ' 꺼짐') + '</button>';
+    } else if (a.toggle && online()) {
+      html += '<span class="chip" style="--c:' + a.color + '">' + esc(a.toggle.label) + (a.toggle.on ? ' 켜짐' : ' 꺼짐') + '</span>';
+    }
+    return html;
+  }
+
+  function pipsHtml(n) {
+    var h = '<span class="pips">';
+    for (var i = 0; i < 2; i++) h += '<span class="pip' + (i < n ? ' on' : '') + '"></span>';
+    return h + '</span>';
+  }
+
+  // 띠의 오른쪽 알약에 쓸 글. 각자 기기에서는 나와 상대를 나눠 쓴다
+  function pillText(m, p) {
+    var me = myPlayer();
+    var actor = O ? O.actorOf(m) : null;
+    if (m.phase === 'moving') return m.turn === p ? '치는 중' : '';
+    if (actor !== p) return '';
+    if (!online() || me === null) {
+      if (m.phase === 'pick') return '고르는 중';
+      if (m.phase === 'aim') return '차례';
+      return '';
+    }
+    if (ui.session && !ui.session.peerHere()) return ''; // 상대가 없을 때는 가운데 "상대를 기다리는 중"이 말한다
+    if (p === me) {
+      if (ui.session && !ui.session.canAct()) return '맞추는 중';
+      if (m.phase === 'pick') return '내가 고를 차례';
+      if (m.phase === 'aim') return '내 차례';
+      if (m.phase === 'roundOver') return '다음 판을 누를 차례';
+      return '';
+    }
+    if (m.phase === 'pick') return '상대가 증강을 고르는 중';
+    if (m.phase === 'aim') return '상대 차례';
+    if (m.phase === 'roundOver') return '상대가 다음 판을 누르는 중';
+    return '';
+  }
+
+  function renderBars() {
+    var m = ui.m;
+    var bottomEl = $('bar0');
+    var topEl = $('bar1');
+    if (!m) { bottomEl.style.display = 'none'; topEl.style.display = 'none'; return; }
+    bottomEl.style.display = '';
+    topEl.style.display = '';
+    if (ui.screen === 'sandbox') {
+      topEl.className = 'bar top';
+      topEl.innerHTML = '<div class="row"><span class="who"><span class="dot p1"></span>백 돌은 과녁</span></div>' +
+        '<div class="row"><span class="empty-note">흑 돌을 당겨 쳐 본다. 차례와 승패가 없다. 아래에서 증강을 켜고 끈다.</span></div>';
+      var row = A.AUGMENTS.map(function (a) {
+        var on = m.sandboxOn[a.id];
+        var st = '';
+        if (on) {
+          var info = A.augmentStatus(m, 0).filter(function (x) { return x.id === a.id; })[0];
+          if (info && info.status) st = ' · ' + info.status;
+          if (info && info.stone !== null) st = ' · ' + (info.stone + 1) + '번 돌';
+        }
+        return '<button class="chip-btn' + (on ? ' on' : '') + '" style="--c:' + a.color + '" data-sandbox="' + a.id + '">' + esc(a.name) + esc(st) + '</button>';
+      }).join('');
+      bottomEl.className = 'bar bottom active';
+      bottomEl.innerHTML = '<div class="row"><span class="who"><span class="dot p0"></span>흑 · 켤 증강</span><span class="count">남은 돌 ' + A.aliveCount(m, 0) + '</span><button class="chip-btn" style="margin-left:auto;--c:#ffcc33" data-act="sandbox-reset">다시 놓기</button></div><div class="row">' + row + '</div>';
+      return;
+    }
+    var me = myPlayer();
+    var bottomPlayer = me === 1 ? 1 : 0; // 자기 띠가 아래
+    for (var p = 0; p < 2; p++) {
+      var el = p === bottomPlayer ? bottomEl : topEl;
+      var pill = pillText(m, p);
+      var interactive = online() ? p === me && m.phase === 'aim' && canControl(p) : true;
+      var chips = A.augmentStatus(m, p).map(function (a) { return chipHtml(a, p, interactive); }).join('');
+      el.className = 'bar ' + (p === bottomPlayer ? 'bottom' : 'top') + (pill ? ' active' : '');
+      el.innerHTML =
+        '<div class="row"><span class="who"><span class="dot p' + p + '"></span>' + NAMES[p] + (me === p ? ' <span class="me-tag">나</span>' : '') + '</span>' + pipsHtml(m.wins[p]) +
+        '<span class="count">남은 돌 ' + A.aliveCount(m, p) + '</span><span class="turn-pill">' + esc(pill) + '</span></div>' +
+        '<div class="row">' + (chips || '<span class="empty-note">증강 없음</span>') + '</div>';
+    }
+  }
+
+  function ownedText(m, p) {
+    var list = A.augmentStatus(m, p);
+    if (!list.length) return '없음';
+    return list.map(function (a) { return a.name + (a.stone !== null ? '(' + (a.stone + 1) + '번 돌)' : ''); }).join(', ');
+  }
+
+  function renderPick() {
+    var m = ui.m;
+    var inGame = (ui.screen === 'match' || online()) && m && m.phase === 'pick';
+    var mine = inGame && canControl(m.pick.player);
+    var show = mine && !ui.placing;
+    $('ov-pick').classList.toggle('show', !!show);
+    var panel = $('place-panel');
+    var placing = mine && ui.placing;
+    panel.classList.toggle('show', !!placing);
+    if (placing) {
+      var a = A.BY_ID[ui.placing];
+      panel.style.setProperty('--c', a.color);
+      $('place-msg').textContent = josa(a.name, '을', '를') + ' 붙일 ' + NAMES[m.pick.player] + ' 돌을 판에서 누르세요';
+    }
+    if (!show) return;
+    var p = m.pick.player;
+    var cards = m.pick.offer.map(function (id) {
+      var a = A.BY_ID[id];
+      var where = a.target === 'stone' ? '돌 하나에 붙는다. 고른 뒤 판에서 돌을 누른다' : '나에게 붙는다';
+      return '<button class="card" style="--c:' + a.color + '" data-pick="' + id + '"><span class="swatch">' + esc(a.mark || a.name.charAt(0)) + '</span><span><div class="name">' + esc(a.name) + '</div><div class="desc">' + esc(a.desc) + '</div><div class="where">' + esc(where) + '</div></span></button>';
+    }).join('');
+    var rerollLabel = '다시 뽑기 (이번에 1번)';
+    if (m.pick.rerolled) rerollLabel = '다시 뽑기 (썼다)';
+    else if (!A.canReroll(m)) rerollLabel = '다시 뽑기 (남은 증강이 3개뿐)';
+    var who = online() ? '내가 고를 차례(' + NAMES[p] + ')' : josa(NAMES[p], '이', '가') + ' 고를 차례';
+    $('pick-inner').innerHTML =
+      '<h2><span class="dot p' + p + '" style="vertical-align:-2px"></span> ' + m.round + '판 · ' + who + '</h2>' +
+      '<p class="sub">3개 중 하나. 고른 증강은 경기 끝까지 쌓인다.</p>' + cards +
+      '<div class="btns"><button data-act="reroll"' + (A.canReroll(m) ? '' : ' disabled') + '>' + rerollLabel + '</button></div>' +
+      '<div class="owned-list">흑: ' + esc(ownedText(m, 0)) + '<br>백: ' + esc(ownedText(m, 1)) + '</div>';
+  }
+
+  function renderResult() {
+    var m = ui.m;
+    var show = (ui.screen === 'match' || online()) && m && ui.resultShown && (m.phase === 'roundOver' || m.phase === 'matchOver');
+    $('ov-result').classList.toggle('show', !!show);
+    if (!show) return;
+    var score = '<div class="score">흑 ' + m.wins[0] + ' : ' + m.wins[1] + ' 백</div>';
+    var me = myPlayer();
+    var actor = O.actorOf(m);
+    var mayPress = !online() || canControl(actor);
+    var waitLine = function (text) { return '<p class="wait-note">' + esc(text) + '</p>'; };
+    var html;
+    if (m.phase === 'matchOver') {
+      var winLine = online() && me !== null ? (m.winner === me ? '내가 이겼다!' : '상대가 이겼다') : NAMES[m.winner] + ' 승리!';
+      html = '<h2><span class="dot p' + m.winner + '" style="vertical-align:-2px"></span> ' + esc(winLine) + '</h2>' + score +
+        '<div class="owned-list">흑: ' + esc(ownedText(m, 0)) + '<br>백: ' + esc(ownedText(m, 1)) + '</div>';
+      if (!online()) {
+        html += '<div class="btns"><button class="primary" data-act="new-match">다시 하기</button><button data-act="home">처음 화면</button></div>';
+      } else if (mayPress) {
+        html += '<div class="btns"><button class="primary" data-act="online-restart">다시 하기</button><button data-act="leave">나가기</button></div>';
+      } else {
+        html += waitLine(me === null ? '구경 중이다. 방을 만든 흑이 다시 하기를 누르면 새 경기를 본다.' : '방을 만든 흑이 다시 하기를 누르면 새 경기가 시작된다.') +
+          '<div class="btns"><button data-act="leave">나가기</button></div>';
+      }
+    } else if (m.lastRound.redo) {
+      html = '<h2>둘 다 떨어졌다</h2>' + score + '<p class="sub">이 판은 다시 한다. 점수와 증강은 그대로, 선공도 같다(' + NAMES[m.starter] + ').</p>' +
+        (mayPress ? '<div class="btns"><button class="primary" data-act="next-round">이 판 다시</button></div>' : waitLine(NAMES[actor] + ' 쪽이 누르면 시작한다.'));
+    } else {
+      var w = m.lastRound.winner;
+      var loser = 1 - w;
+      var next = m.settings.pickMode === 'both' ? '둘 다 증강을 하나씩 더 고른다.' : '진 ' + josa(NAMES[loser], '이', '가') + ' 증강을 하나 고른다.';
+      html = '<h2><span class="dot p' + w + '" style="vertical-align:-2px"></span> ' + josa(NAMES[w], '이', '가') + ' 이 판을 이겼다</h2>' + score +
+        '<p class="sub">다음 판은 진 ' + josa(NAMES[loser], '이', '가') + ' 먼저 친다. ' + next + '</p>' +
+        (mayPress ? '<div class="btns"><button class="primary" data-act="next-round">다음 판</button></div>' : waitLine(NAMES[actor] + ' 쪽이 다음 판을 누르면 시작한다.'));
+    }
+    $('result-inner').innerHTML = html;
+  }
+
+  function renderNet() {
+    var s = ui.session;
+    var show = false;
+    var msg = '';
+    var sub = '';
+    var link = false;
+    if (online()) {
+      if (!s || (ui.net && ui.net.connecting)) {
+        show = true;
+        msg = '방에 들어가는 중';
+      } else {
+        var st = s.status();
+        if (st === 'connecting') { show = true; msg = '방에 들어가는 중'; }
+        else if (st === 'waitingPeer') {
+          show = true;
+          msg = '상대를 기다리는 중';
+          var seenPeer = !!s.known[s.role === 'host' ? 'guest' : 'host'];
+          sub = '방 ' + ui.net.code + (seenPeer ? ' · 상대가 다시 들어오면 이어 간다' : ' · 링크를 친구에게 보내세요');
+          link = true;
+        }
+      }
+    }
+    $('wait-panel').classList.toggle('show', show);
+    $('wait-msg').textContent = msg;
+    $('wait-sub').textContent = sub;
+    $('wait-link').style.display = link ? '' : 'none';
+  }
+
+  function renderHeader() {
+    var m = ui.m;
+    var on = online();
+    $('screen-title').classList.toggle('show', ui.screen === 'title');
+    $('btn-home').style.visibility = ui.screen === 'title' ? 'hidden' : 'visible';
+    $('btn-home').textContent = on ? '나가기' : '처음';
+    $('btn-restart').style.display = ui.screen === 'title' || on ? 'none' : '';
+    $('btn-restart').textContent = ui.screen === 'sandbox' ? '다시 놓기' : '다시 하기';
+    $('btn-settings').style.display = on ? 'none' : ''; // 각자 기기 경기 중에는 설정을 바꿀 수 없다
+    $('btn-room').style.display = on && ui.net && ui.net.code ? '' : 'none';
+    var title = '증강 알까기';
+    if (ui.screen === 'match' && m) title = '증강 알까기 · ' + m.round + '판';
+    else if (ui.screen === 'sandbox') title = '증강 시험';
+    else if (on) {
+      var code = ui.net && ui.net.code ? '방 ' + ui.net.code : '방';
+      var watching = ui.session && ui.session.role === 'watcher';
+      title = (watching ? '구경 중 · ' : '') + code + (m ? ' · ' + m.round + '판' : '');
+    }
+    $('title').textContent = title;
+    var s = settings;
+    $('title-settings').textContent = '지금 설정: 돌 ' + s.stoneCount + '개 · ' + (s.pickMode === 'both' ? '둘 다 고른다' : '진 사람만 고른다') + ' · 힘 ' + s.power.toFixed(2) + ' · 미끄러짐 ' + s.slide.toFixed(2) + ' · 튕김 ' + s.bounce.toFixed(2);
+  }
+
+  function signature() {
+    var m = ui.m;
+    var core = null;
+    if (m) {
+      core = [m.phase, m.turn, m.round, m.wins, m.gen, m.pick && [m.pick.player, m.pick.offer, m.pick.rerolled], A.aliveCount(m, 0), A.aliveCount(m, 1),
+        A.augmentStatus(m, 0), A.augmentStatus(m, 1), m.sandboxOn];
+    }
+    var s = ui.session;
+    var net = online() ? [ui.net, s && s.status(), s && s.canAct(), s && s.peers] : null;
+    return JSON.stringify([ui.screen, core, ui.placing, ui.resultShown, settings, net]);
+  }
+
+  function syncDom() {
+    var sig = signature();
+    if (sig === ui.sig) return;
+    ui.sig = sig;
+    renderHeader();
+    renderBars();
+    renderPick();
+    renderResult();
+    renderNet();
+  }
+
+  // ---------- 단추 ----------
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('button');
+    if (!t) return;
+    var m = ui.m;
+    if (t.dataset.pick && m && m.phase === 'pick') {
+      if (!canControl(m.pick.player)) return;
+      var id = t.dataset.pick;
+      if (A.BY_ID[id].target === 'stone') {
+        ui.placing = id;
+      } else {
+        submit({ type: 'pick', player: m.pick.player, id: id });
+      }
+    } else if (t.dataset.toggle) {
+      var p = Number(t.dataset.player);
+      if (!m || !canControl(p)) return;
+      var cur = m.toggles[p][t.dataset.toggle] !== false;
+      submit({ type: 'toggle', player: p, id: t.dataset.toggle, on: !cur });
+    } else if (t.dataset.sandbox && m && ui.screen === 'sandbox') {
+      A.sandboxSet(m, t.dataset.sandbox, !m.sandboxOn[t.dataset.sandbox]);
+    } else if (t.dataset.act) {
+      var act = t.dataset.act;
+      if (act === 'reroll' && m && m.pick) submit({ type: 'reroll', player: m.pick.player });
+      if (act === 'next-round') { submit({ type: 'nextRound' }); }
+      if (act === 'new-match') newMatch();
+      if (act === 'home') goHome();
+      if (act === 'sandbox-reset' && m && m.phase !== 'moving') { A.sandboxReset(m); ui.effects = []; }
+      if (act === 'online-restart' && ui.session) { ui.session.restart(); ui.effects = []; }
+      if (act === 'leave') leaveRoom();
+    }
+    ui.sig = '';
+  });
+
+  $('place-cancel').addEventListener('click', function () { ui.placing = null; ui.sig = ''; });
+
+  function resetView() {
+    endDrag();
+    ui.placing = null;
+    ui.effects = [];
+    ui.resultShown = false;
+    clearTimeout(ui.resultTimer);
+    ui.resultTimer = null;
+    clearToasts();
+    ui.sig = '';
+  }
+
+  function newMatch() {
+    resetView();
+    ui.flip = false;
+    ui.m = A.createMatch(settings, randomSeed());
+    ui.screen = 'match';
+    A.drainEvents(ui.m);
+    if (ui.m.phase === 'aim') toast(ui.m.round + '판 시작 · ' + NAMES[ui.m.turn] + ' 먼저', '#ffcc33');
+  }
+
+  function newSandbox() {
+    var keep = ui.m && ui.m.mode === 'sandbox' ? ui.m.sandboxOn : null;
+    resetView();
+    ui.flip = false;
+    ui.m = A.createSandbox(settings, randomSeed());
+    if (keep) Object.keys(keep).forEach(function (id) { if (keep[id]) A.sandboxSet(ui.m, id, true); });
+    ui.screen = 'sandbox';
+    A.drainEvents(ui.m);
+  }
+
+  function goHome() {
+    resetView();
+    if (ui.session) { ui.session.leave(); ui.session = null; }
+    ui.net = null;
+    ui.flip = false;
+    ui.m = null;
+    ui.screen = 'title';
+    clearHash();
+  }
+
+  function confirmBox(msg, yesLabel, onYes) {
+    $('confirm-msg').textContent = msg;
+    $('confirm-yes').textContent = yesLabel;
+    $('ov-confirm').classList.add('show');
+    $('confirm-yes').onclick = function () { $('ov-confirm').classList.remove('show'); onYes(); };
+    $('confirm-no').onclick = function () { $('ov-confirm').classList.remove('show'); };
+  }
+
+  // ---------- 각자 기기 ----------
+  function netStore(code, role) {
+    var key = 'alkkagi.net.' + code;
+    return {
+      load: function () {
+        try {
+          var raw = window.sessionStorage.getItem(key);
+          var o = raw ? JSON.parse(raw) : null;
+          return o && o.role === role ? o : null;
+        } catch (e) {
+          return null;
+        }
+      },
+      save: function (o) {
+        try {
+          o.role = role;
+          window.sessionStorage.setItem(key, JSON.stringify(o));
+        } catch (e) { /* 저장이 막혀도 경기는 된다 */ }
+      },
+      clear: function () {
+        try { window.sessionStorage.removeItem(key); } catch (e) { /* 없어도 된다 */ }
+      }
+    };
+  }
+
+  function baseUrl() { return String(window.location.href).split('#')[0]; }
+  function linkFor(code) { return baseUrl() + '#' + code; }
+  function setHash(code) {
+    try { window.history.replaceState(null, '', '#' + code); } catch (e) { window.location.hash = code; }
+  }
+  function clearHash() {
+    if (!window.location.hash) return;
+    try { window.history.replaceState(null, '', baseUrl()); } catch (e) { /* 그대로 둔다 */ }
+  }
+
+  function startOnline(kind, code) {
+    resetView();
+    if (ui.session) { ui.session.leave(); ui.session = null; }
+    ui.screen = 'online';
+    ui.m = null;
+    ui.flip = false;
+    ui.net = { code: code || null, role: null, link: null, connecting: true };
+    var t;
+    try {
+      t = NET.pick();
+    } catch (e) {
+      netFail(e);
+      return;
+    }
+    var p = kind === 'create' ? t.create() : t.join(code);
+    p.then(function (r) {
+      var role = kind === 'create' ? 'host' : r.role;
+      var c = kind === 'create' ? r.code : code;
+      ui.net = { code: c, role: role, link: linkFor(c), connecting: false };
+      setHash(c);
+      var s = new O.Session({ A: A, transport: t, role: role, code: c, store: role === 'watcher' ? null : netStore(c, role), seedFn: randomSeed });
+      ui.session = s;
+      ui.flip = role === 'guest';
+      s.start(role === 'host' ? { settings: A.sanitizeSettings(settings), seed: randomSeed() } : null);
+      ui.m = s.m;
+      if (ui.m) A.drainEvents(ui.m);
+      if (kind === 'create') openRoom();
+      if (role === 'watcher') toast('자리가 다 차서 구경만 한다', '#ffcc33');
+      ui.sig = '';
+    }).catch(netFail);
+  }
+
+  function netFail(e) {
+    goHome();
+    toast((e && e.message) || '연결하지 못했다', '#e0422f');
+  }
+
+  function leaveRoom() {
+    confirmBox('방에서 나갈까요? 다시 들어오려면 링크를 다시 연다.', '나가기', goHome);
+  }
+
+  function openRoom() {
+    if (!ui.net || !ui.net.code) return;
+    $('room-code').textContent = ui.net.code;
+    $('room-link').value = ui.net.link;
+    $('copy-note').textContent = '';
+    $('ov-room').classList.add('show');
+  }
+
+  function copyLink() {
+    var input = $('room-link');
+    var link = ui.net && ui.net.link;
+    if (!link) return;
+    var fallback = function () {
+      input.focus();
+      input.select();
+      try { input.setSelectionRange(0, link.length); } catch (e) { /* 없어도 된다 */ }
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      $('copy-note').textContent = ok ? '복사했다.' : '복사가 막혀 있다. 위 링크 글자를 길게 눌러 복사하세요.';
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link).then(function () { $('copy-note').textContent = '복사했다.'; }, fallback);
+        return;
+      }
+    } catch (e) { /* 아래로 */ }
+    fallback();
+  }
+
+  $('go-create').addEventListener('click', function () { startOnline('create'); });
+  $('go-join').addEventListener('click', function () {
+    $('join-row').classList.toggle('show');
+    if ($('join-row').classList.contains('show')) $('join-code').focus();
+  });
+  $('join-go').addEventListener('click', function () {
+    var code = String($('join-code').value || '').replace(/\D/g, '');
+    if (code.length !== 6) { toast('방 코드는 숫자 6자리다', '#e0422f'); return; }
+    startOnline('join', code);
+  });
+  $('join-code').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('join-go').click(); });
+  $('btn-room').addEventListener('click', openRoom);
+  $('wait-link').addEventListener('click', openRoom);
+  $('room-close').addEventListener('click', function () { $('ov-room').classList.remove('show'); });
+  $('copy-link').addEventListener('click', copyLink);
+  $('room-link').addEventListener('focus', function () { this.select(); });
+
+  $('go-match').addEventListener('click', newMatch);
+  $('go-sandbox').addEventListener('click', newSandbox);
+  $('go-settings').addEventListener('click', openSettings);
+  $('btn-settings').addEventListener('click', openSettings);
+  $('btn-home').addEventListener('click', function () {
+    if (online()) { leaveRoom(); return; }
+    if (ui.screen === 'match' && ui.m && ui.m.phase !== 'matchOver') confirmBox('처음 화면으로 갈까요? 이 경기는 사라진다.', '처음 화면으로', goHome);
+    else goHome();
+  });
+  $('btn-restart').addEventListener('click', function () {
+    if (ui.screen === 'sandbox') {
+      if (ui.m && ui.m.phase !== 'moving') { A.sandboxReset(ui.m); ui.effects = []; ui.sig = ''; }
+      return;
+    }
+    if (ui.m && ui.m.phase === 'matchOver') { newMatch(); return; }
+    confirmBox('경기를 처음부터 다시 할까요? 점수와 증강이 비워진다.', '다시 하기', newMatch);
+  });
+
+  // ---------- 설정 화면 ----------
+  var RANGE_KEYS = ['stoneRadius', 'power', 'slide', 'bounce'];
+  RANGE_KEYS.forEach(function (k) {
+    var el = $('s-' + k);
+    var lim = A.LIMITS[k];
+    el.min = lim.min;
+    el.max = lim.max;
+    el.step = lim.step;
+    el.addEventListener('input', function () {
+      settings[k] = Number(el.value);
+      settings = A.sanitizeSettings(settings);
+      changed(k);
+    });
+  });
+  document.querySelectorAll('.stepper button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.stoneCount += Number(b.dataset.step);
+      settings = A.sanitizeSettings(settings);
+      changed('stoneCount');
+    });
+  });
+  document.querySelectorAll('#seg-pick button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.pickMode = b.dataset.mode;
+      changed('pickMode');
+    });
+  });
+  $('set-default').addEventListener('click', function () {
+    settings = A.sanitizeSettings(A.DEFAULT_SETTINGS);
+    changed('all');
+  });
+  $('set-close').addEventListener('click', function () { $('ov-settings').classList.remove('show'); });
+  $('set-apply').addEventListener('click', function () {
+    $('ov-settings').classList.remove('show');
+    if (ui.screen === 'sandbox') newSandbox();
+    else if (ui.screen === 'match') {
+      if (ui.m && ui.m.phase !== 'matchOver') confirmBox('바뀐 설정으로 경기를 새로 할까요? 점수와 증강이 비워진다.', '새로 시작', newMatch);
+      else newMatch();
+    }
+  });
+
+  function changed() {
+    saveSettings();
+    if (ui.m && !online()) A.setFeel(ui.m, settings);
+    fillSettings();
+    ui.sig = '';
+  }
+
+  function structuralDiff() {
+    if (!ui.m || online()) return false;
+    var s = ui.m.settings;
+    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && s.pickMode !== settings.pickMode);
+  }
+
+  function fillSettings() {
+    $('v-stoneCount').textContent = settings.stoneCount + '개';
+    RANGE_KEYS.forEach(function (k) { $('s-' + k).value = settings[k]; });
+    $('v-stoneRadius').textContent = '1/' + (A.W / (2 * settings.stoneRadius)).toFixed(1);
+    $('v-power').textContent = settings.power.toFixed(2);
+    $('v-slide').textContent = settings.slide.toFixed(2);
+    $('v-bounce').textContent = settings.bounce.toFixed(2);
+    document.querySelectorAll('#seg-pick button').forEach(function (b) { b.classList.toggle('on', b.dataset.mode === settings.pickMode); });
+    $('set-apply').style.display = structuralDiff() ? '' : 'none';
+    $('save-note').textContent = storageOk ? '돌 크기는 판 폭에 대한 돌 지름이다. 바꾼 값은 이 기기에 남는다. 방을 만들면 이 설정으로 경기를 한다.' : '이 브라우저는 값을 저장하지 못한다. 이번에만 쓴다.';
+  }
+
+  function openSettings() {
+    if (online()) return;
+    fillSettings();
+    $('ov-settings').classList.add('show');
+  }
+
+  // ---------- 돌리기 ----------
+  var last = performance.now();
+  function frame(now) {
+    window.requestAnimationFrame(frame); // 그리다가 문제가 나도 다음 프레임은 돈다
+    var dt = Math.min((now - last) / 1000, 0.05);
+    last = now;
+    if (online() && ui.session) {
+      ui.session.step(dt);
+      if (ui.m !== ui.session.m) { ui.m = ui.session.m; ui.sig = ''; }
+    } else if (ui.m) {
+      A.tick(ui.m, dt);
+    }
+    if (ui.m) handleEvents(A.drainEvents(ui.m));
+    if (ui.placing && (!ui.m || ui.m.phase !== 'pick' || !canControl(ui.m.pick.player))) ui.placing = null;
+    if (ui.drag && (!ui.m || ui.m.phase !== 'aim' || !canControl(ui.m.turn))) endDrag();
+    watchResult();
+    syncDom();
+    draw(now);
+  }
+
+  window.addEventListener('resize', resize);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+  resize();
+  window.requestAnimationFrame(frame);
+
+  // 주소 끝에 #방코드가 있으면 그 방으로 바로 들어간다(새로 고쳐도 같은 방)
+  var hashCode = /^#(\d{6})$/.exec(window.location.hash || '');
+  if (hashCode) startOnline('join', hashCode[1]);
+
+  // 자동 조작 확인용 창구(게임에는 쓰지 않는다)
+  window.__alk = {
+    ui: ui,
+    A: A,
+    toClient: toClient,
+    toWorld: toWorld,
+    layout: function () { return L; },
+    exportState: function () { return ui.m ? A.exportState(ui.m) : null; }
+  };
+})();

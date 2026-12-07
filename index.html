@@ -1,13 +1,340 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>증강 알까기</title>
 <style>
-  :root { --bg: #f6f5f1; --ink: #1d1c1a; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #161614; --ink: #ecebe6; } }
+  :root {
+    --bg: #1d2127;
+    --panel: #2a3038;
+    --panel-2: #353c46;
+    --line: #48515d;
+    --text: #f2f2ee;
+    --muted: #a9b0b9;
+    --gold: #ffcc33;
+    --danger: #e0422f;
+    --ok: #2e9e5b;
+    --black-stone: #15161a;
+    --white-stone: #f4f3ee;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
-  body { background: var(--bg); color: var(--ink); display: grid; place-items: center; padding: 16px; box-sizing: border-box;
-    font: 20px/1.5 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+    overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  button {
+    font: inherit;
+    color: inherit;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    min-height: 40px;
+    padding: 6px 12px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  button:active { transform: translateY(1px); }
+  button.primary { background: var(--gold); color: #1d1d1d; border-color: var(--gold); font-weight: 700; }
+  button.ghost { background: transparent; }
+  button[disabled] { opacity: 0.4; cursor: default; }
+
+  #app {
+    height: 100%;
+    max-width: 520px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  header.top {
+    flex: none;
+    height: 48px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    background: #15181d;
+    border-bottom: 1px solid #000;
+  }
+  header.top .title { flex: 1; text-align: center; font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header.top button { min-height: 36px; padding: 4px 10px; font-size: 14px; }
+
+  .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+  #board { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+
+  .bar {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    min-height: 58px;
+    padding: 6px 8px;
+    border-radius: 12px;
+    background: rgba(42, 48, 56, 0.92);
+    border: 2px solid transparent;
+    pointer-events: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  .stage.dragging .bar { opacity: 0.3; }
+  .bar.top { top: 8px; }
+  .bar.bottom { bottom: 8px; }
+  .bar.active { border-color: var(--gold); box-shadow: 0 0 14px rgba(255, 204, 51, 0.45); }
+  .bar .row { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+  .bar .row + .row { margin-top: 4px; flex-wrap: wrap; gap: 4px; }
+  .who { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 15px; }
+  .dot { width: 18px; height: 18px; border-radius: 50%; display: inline-block; flex: none; }
+  .dot.p0 { background: radial-gradient(circle at 35% 35%, #5a5d66, var(--black-stone)); border: 1px solid #000; }
+  .dot.p1 { background: radial-gradient(circle at 35% 35%, #fff, #cfcfc8); border: 1px solid #888; }
+  .pips { display: inline-flex; gap: 3px; }
+  .pip { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--gold); }
+  .pip.on { background: var(--gold); }
+  .count { font-size: 13px; color: var(--muted); }
+  .turn-pill { margin-left: auto; font-size: 13px; font-weight: 700; padding: 2px 10px; border-radius: 999px; background: var(--gold); color: #1d1d1d; visibility: hidden; }
+  .bar.active .turn-pill { visibility: visible; }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 1;
+    padding: 4px 7px;
+    border-radius: 999px;
+    background: #20252c;
+    border: 1.5px solid var(--c, #888);
+    white-space: nowrap;
+  }
+  .chip b { color: var(--c, #fff); font-weight: 700; }
+  .chip .st { color: var(--muted); }
+  .chip.dim { opacity: 0.5; }
+  .chip-btn { pointer-events: auto; min-height: 28px; padding: 2px 8px; font-size: 12px; border-radius: 999px; border: 1.5px solid var(--c, #888); }
+  .chip-btn.on { background: var(--c, #888); color: #fff; font-weight: 700; }
+  .empty-note { font-size: 12px; color: var(--muted); }
+
+  #toasts {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .toast {
+    font-size: 17px;
+    font-weight: 800;
+    padding: 6px 14px;
+    border-radius: 12px;
+    background: rgba(15, 17, 21, 0.85);
+    border: 2px solid var(--c, var(--gold));
+    color: #fff;
+    text-shadow: 0 1px 2px #000;
+    animation: toast 1.7s ease-out forwards;
+    max-width: 92%;
+    text-align: center;
+  }
+  @keyframes toast {
+    0% { opacity: 0; transform: scale(0.8); }
+    10% { opacity: 1; transform: scale(1.05); }
+    20% { transform: scale(1); }
+    75% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  .overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(12, 14, 18, 0.88);
+    display: none;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    padding: 16px;
+    gap: 10px;
+    overflow-y: auto;
+    z-index: 5;
+  }
+  .overlay.show { display: flex; }
+  .overlay h2 { margin: 0; font-size: 22px; text-align: center; }
+  .overlay .sub { text-align: center; color: var(--muted); font-size: 14px; margin: 0; }
+  .overlay .btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .overlay .btns button { min-width: 120px; min-height: 46px; }
+
+  .card {
+    display: flex;
+    gap: 10px;
+    text-align: left;
+    padding: 12px;
+    border-radius: 14px;
+    background: var(--panel);
+    border: 2px solid var(--c, #888);
+    min-height: 76px;
+    width: 100%;
+  }
+  .card .swatch { width: 38px; height: 38px; border-radius: 50%; flex: none; background: var(--c, #888); display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff; font-size: 16px; border: 3px solid rgba(255,255,255,0.25); }
+  .card .name { font-weight: 800; font-size: 17px; color: var(--c); }
+  .card .desc { font-size: 13.5px; color: var(--text); margin-top: 3px; line-height: 1.35; }
+  .card .where { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .owned-list { font-size: 13px; color: var(--muted); text-align: center; line-height: 1.6; }
+
+  #place-panel {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 12px;
+    background: rgba(15, 17, 21, 0.85);
+    border: 2px solid var(--c, var(--gold));
+    z-index: 4;
+    pointer-events: auto;
+  }
+  #place-panel.show { display: flex; }
+  #place-panel .msg { font-weight: 800; font-size: 17px; text-align: center; }
+
+  #screen-title { background: var(--bg); justify-content: center; gap: 14px; }
+  #screen-title h1 { margin: 0; text-align: center; font-size: 34px; letter-spacing: -0.5px; }
+  #screen-title .logo { display: flex; justify-content: center; gap: 10px; margin-bottom: 4px; }
+  #screen-title .logo span { width: 34px; height: 34px; border-radius: 50%; }
+  #screen-title .big { min-height: 56px; font-size: 18px; }
+  #screen-title .note { text-align: center; color: var(--muted); font-size: 13px; line-height: 1.5; }
+
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .set-row label { font-size: 15px; }
+  .set-row .val { min-width: 54px; text-align: right; font-variant-numeric: tabular-nums; color: var(--gold); font-weight: 700; }
+  .set-row input[type=range] { flex: 1; min-width: 0; accent-color: var(--gold); height: 32px; }
+  .stepper { display: flex; align-items: center; gap: 6px; }
+  .stepper button { min-width: 44px; min-height: 40px; font-size: 20px; padding: 0; }
+  .seg { display: flex; gap: 6px; }
+  .seg button { font-size: 13px; padding: 6px 8px; }
+  .seg button.on { background: var(--gold); color: #1d1d1d; border-color: var(--gold); font-weight: 700; }
+  .set-h { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+  .set-note { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+  #ov-settings, #ov-confirm { background: rgba(12, 14, 18, 0.97); }
+  #ov-settings .inner, #ov-pick .inner, #ov-result .inner { width: 100%; max-width: 440px; margin: auto; display: flex; flex-direction: column; gap: 10px; }
+  .score { text-align: center; font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; }
+
+  /* 각자 기기 */
+  .title-row { display: flex; gap: 8px; }
+  .title-row > * { flex: 1; }
+  #join-row { display: none; gap: 8px; }
+  #join-row.show { display: flex; }
+  #join-code {
+    flex: 1; min-width: 0; min-height: 52px; font: inherit; font-size: 22px; letter-spacing: 4px; text-align: center;
+    color: var(--text); background: #15181d; border: 2px solid var(--line); border-radius: 10px;
+    -webkit-user-select: text; user-select: text;
+  }
+  #join-row button { min-height: 52px; }
+  #ov-room { background: rgba(12, 14, 18, 0.96); }
+  #ov-room .inner { width: 100%; max-width: 420px; margin: auto; display: flex; flex-direction: column; gap: 12px; }
+  .room-code { text-align: center; font-size: 46px; font-weight: 800; letter-spacing: 6px; font-variant-numeric: tabular-nums; color: var(--gold); }
+  #room-link {
+    width: 100%; font: inherit; font-size: 13px; padding: 10px; color: var(--text); background: #15181d;
+    border: 1px solid var(--line); border-radius: 8px; -webkit-user-select: text; user-select: text;
+  }
+  #wait-panel {
+    position: absolute; left: 24px; right: 24px; top: 50%; transform: translateY(-50%);
+    display: none; flex-direction: column; align-items: center; gap: 8px; padding: 14px;
+    border-radius: 14px; background: rgba(15, 17, 21, 0.9); border: 2px solid var(--gold); z-index: 3; text-align: center;
+  }
+  #wait-panel.show { display: flex; }
+  #wait-panel .msg { font-size: 19px; font-weight: 800; }
+  #wait-panel .sub { font-size: 13px; color: var(--muted); }
+  .me-tag { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: #f2f2ee; color: #1d1d1d; }
+  .wait-note { text-align: center; color: var(--muted); font-size: 14px; }
 </style>
-<p>증강 알까기, 준비 중</p>
+
+<div id="app">
+  <header class="top">
+    <button id="btn-home" class="ghost">처음</button>
+    <div class="title" id="title">증강 알까기</div>
+    <button id="btn-restart">다시 하기</button>
+    <button id="btn-room" style="display:none">링크</button>
+    <button id="btn-settings">설정</button>
+  </header>
+  <div class="stage" id="stage">
+    <canvas id="board" aria-label="알까기 판"></canvas>
+    <div class="bar top" id="bar1"></div>
+    <div class="bar bottom" id="bar0"></div>
+    <div id="toasts"></div>
+    <div id="place-panel"><div class="msg" id="place-msg"></div><button id="place-cancel">다른 증강 고르기</button></div>
+    <div id="wait-panel"><div class="msg" id="wait-msg">상대를 기다리는 중</div><div class="sub" id="wait-sub"></div><button id="wait-link">링크 보기</button></div>
+
+    <div class="overlay" id="ov-room">
+      <div class="inner">
+        <h2>방 코드</h2>
+        <div class="room-code" id="room-code"></div>
+        <p class="sub">친구가 아래 링크를 열면 바로 이 방에 들어온다. 방을 만든 사람이 흑, 들어온 사람이 백이다.</p>
+        <div class="btns"><button class="primary" id="copy-link">링크 복사</button></div>
+        <input id="room-link" readonly aria-label="방 링크">
+        <p class="sub" id="copy-note"></p>
+        <div class="btns"><button id="room-close">닫기</button></div>
+      </div>
+    </div>
+
+    <div class="overlay" id="ov-pick"><div class="inner" id="pick-inner"></div></div>
+    <div class="overlay" id="ov-result"><div class="inner" id="result-inner"></div></div>
+
+    <div class="overlay" id="ov-settings">
+      <div class="inner">
+        <h2>설정</h2>
+        <div class="set-row"><label>돌 수</label><div class="stepper"><button data-step="-1">−</button><span class="val" id="v-stoneCount"></span><button data-step="1">+</button></div></div>
+        <div class="set-row"><label for="s-stoneRadius">돌 크기</label><input type="range" id="s-stoneRadius"><span class="val" id="v-stoneRadius"></span></div>
+        <div class="set-row"><label>증강 고르기</label><div class="seg" id="seg-pick"><button data-mode="both">둘 다 고른다</button><button data-mode="loser">진 사람만</button></div></div>
+        <p class="set-note">돌 수, 돌 크기, 증강 고르기는 새로 시작할 때부터 바뀐다.</p>
+        <h3 class="set-h">손맛 (바로 바뀐다)</h3>
+        <div class="set-row"><label for="s-power">힘</label><input type="range" id="s-power"><span class="val" id="v-power"></span></div>
+        <div class="set-row"><label for="s-slide">미끄러짐</label><input type="range" id="s-slide"><span class="val" id="v-slide"></span></div>
+        <div class="set-row"><label for="s-bounce">튕김</label><input type="range" id="s-bounce"><span class="val" id="v-bounce"></span></div>
+        <p class="set-note" id="save-note">바꾼 값은 이 기기에 남는다.</p>
+        <div class="btns">
+          <button id="set-default">기본값으로</button>
+          <button id="set-apply" class="primary">바뀐 설정으로 새로 시작</button>
+          <button id="set-close">닫기</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="overlay" id="ov-confirm">
+      <div class="inner" style="max-width:340px;margin:auto;display:flex;flex-direction:column;gap:14px">
+        <h2 id="confirm-msg"></h2>
+        <div class="btns"><button id="confirm-yes" class="primary"></button><button id="confirm-no">계속하기</button></div>
+      </div>
+    </div>
+
+    <div class="overlay" id="screen-title">
+      <div class="logo"><span class="dot p0"></span><span class="dot p1"></span></div>
+      <h1>증강 알까기</h1>
+      <p class="note">내 돌을 누르고 뒤로 당겼다 놓으면 반대쪽으로 나간다.<br>3판 2선승. 판 사이에 증강을 고른다.</p>
+      <button class="primary big" id="go-create">방 만들기</button>
+      <button class="big" id="go-join">방 들어가기</button>
+      <div id="join-row"><input id="join-code" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="방 코드 6자리" autocomplete="off"><button class="primary" id="join-go">들어가기</button></div>
+      <button id="go-match">한 기기로 하기</button>
+      <div class="title-row"><button id="go-sandbox">증강 시험</button><button id="go-settings">설정</button></div>
+      <p class="note" id="title-settings"></p>
+    </div>
+  </div>
+</div>
+
+<script src="augments.js"></script>
+<script src="game.js"></script>
+<script src="net.js"></script>
+<script src="transport.js"></script>
+<script src="online.js"></script>
+<script src="ui.js"></script>
