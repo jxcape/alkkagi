@@ -1,0 +1,300 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>통신 확인</title>
+<style>
+  :root {
+    --bg: #f6f5f1;
+    --card: #ffffff;
+    --ink: #1d1c1a;
+    --muted: #6b6860;
+    --line: #dedbd2;
+    --accent: #1f6f5c;
+    --accent-ink: #ffffff;
+    --warn: #a8432a;
+    --ok: #1f6f5c;
+    --mine: #eef4f1;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614;
+      --card: #201f1c;
+      --ink: #ecebe6;
+      --muted: #a29f96;
+      --line: #3a3833;
+      --accent: #5fb89f;
+      --accent-ink: #10201b;
+      --warn: #e08b6f;
+      --ok: #7fd1b8;
+      --mine: #1f2a26;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  main { max-width: 480px; margin: 0 auto; padding: 16px 16px 40px; }
+  h1 { font-size: 20px; margin: 4px 0 2px; }
+  .sub { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row + .row { margin-top: 10px; }
+  button {
+    font: inherit; font-weight: 600; min-height: 48px; padding: 0 16px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer;
+    touch-action: manipulation;
+  }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.grow, input.grow { flex: 1; min-width: 0; }
+  input {
+    font: inherit; font-size: 20px; letter-spacing: 0.15em; min-height: 48px; padding: 0 12px;
+    border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+  }
+  .code { font-size: 32px; font-weight: 700; letter-spacing: 0.12em; font-variant-numeric: tabular-nums; }
+  .label { color: var(--muted); font-size: 13px; }
+  .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 15px; margin-top: 8px; }
+  .facts dt { color: var(--muted); }
+  .facts dd { margin: 0; }
+  .link { font-size: 13px; color: var(--muted); word-break: break-all; margin-top: 6px; }
+  .msg { color: var(--warn); font-size: 15px; margin-top: 10px; min-height: 1.5em; }
+  .good { color: var(--ok); }
+  .bad { color: var(--warn); }
+  ol { list-style: none; margin: 0; padding: 0; max-height: 50vh; overflow-y: auto; }
+  li { padding: 6px 4px; border-top: 1px solid var(--line); font-size: 15px; font-variant-numeric: tabular-nums; }
+  li:first-child { border-top: 0; }
+  li.note { color: var(--muted); font-size: 14px; }
+  li.mine { background: var(--mine); }
+  .hidden { display: none; }
+  .steps { margin: 8px 0 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
+</style>
+
+<main>
+  <h1>통신 확인</h1>
+  <p class="sub">기기 둘이 계정 없이 메시지를 주고받는지 봅니다. 게임은 아직 없습니다.</p>
+
+  <section id="lobby" class="card">
+    <div class="row">
+      <button id="create" class="primary grow">방 만들기</button>
+    </div>
+    <div class="row">
+      <input id="codeInput" class="grow" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="방 코드 6자리" aria-label="방 코드">
+      <button id="join">들어가기</button>
+    </div>
+    <ol class="steps">
+      <li>한 기기에서 방 만들기를 누릅니다.</li>
+      <li>다른 기기에서 그 코드를 넣고 들어가기를 누릅니다.</li>
+      <li>양쪽에서 보내기를 눌러 번호가 빠짐없이 오는지 봅니다.</li>
+    </ol>
+    <div id="lobbyMsg" class="msg" role="status"></div>
+  </section>
+
+  <section id="room" class="card hidden">
+    <div class="label">방 코드</div>
+    <div id="code" class="code">------</div>
+    <div class="link" id="share"></div>
+    <dl class="facts">
+      <dt>나</dt><dd id="me">-</dd>
+      <dt>상대</dt><dd id="peer">-</dd>
+      <dt>구경꾼</dt><dd id="watchers">0명</dd>
+      <dt>중계</dt><dd id="relays">-</dd>
+    </dl>
+    <div class="row" style="margin-top:14px">
+      <button id="send" class="primary grow">보내기</button>
+      <button id="burst">10개 연달아</button>
+    </div>
+    <div class="row">
+      <button id="copy" class="grow">주소 복사</button>
+      <button id="leave">나가기</button>
+    </div>
+    <div id="roomMsg" class="msg" role="status"></div>
+  </section>
+
+  <section id="logCard" class="card hidden">
+    <div class="row" style="justify-content:space-between">
+      <strong>받은 것</strong>
+      <span id="summary" class="label"></span>
+    </div>
+    <ol id="log" aria-live="polite"></ol>
+  </section>
+</main>
+
+<script src="net.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var ROLE = { host: '방장', guest: '손님', watcher: '구경꾼' };
+  var params = new URLSearchParams(location.search);
+  var catchUp = params.get('catchUp') === 'skip' ? 'skip' : 'state';
+  var relays = params.get('relays') ? params.get('relays').split(',') : undefined;
+
+  // 자동 시험이 읽는 기록. 화면에는 쓰지 않는다.
+  var T = (window.__netTest = { got: [], states: [], peers: [], role: null, code: null, errors: [] });
+
+  var net = AlkkagiNet.create({
+    catchUp: catchUp,
+    relays: relays,
+    getState: function () { return { sent: net.sent }; },
+  });
+
+  var lastFrom = {}; // 보낸 쪽별 마지막 번호. 빠진 번호를 센다
+  var gaps = 0;
+  var count = 0;
+
+  function show(id, on) { $(id).classList.toggle('hidden', !on); }
+  function say(id, text, good) {
+    var el = $(id);
+    el.textContent = text || '';
+    el.className = 'msg' + (good ? ' good' : '');
+  }
+  function fmtCode(c) { return c ? c.slice(0, 3) + ' ' + c.slice(3) : '------'; }
+  function shareUrl(code) { return location.origin + location.pathname + location.search + '#' + code; }
+
+  function addLine(text, cls) {
+    var li = document.createElement('li');
+    li.textContent = text;
+    if (cls) li.className = cls;
+    var log = $('log');
+    log.insertBefore(li, log.firstChild);
+    while (log.children.length > 300) log.removeChild(log.lastChild);
+  }
+
+  function summary() {
+    $('summary').textContent = '받은 것 ' + count + '개 · ' + (gaps ? '빠진 번호 ' + gaps + '개' : '빠진 번호 없음');
+    $('summary').className = 'label' + (gaps ? ' bad' : '');
+  }
+
+  function enterRoom(code, role) {
+    T.role = role;
+    T.code = code;
+    history.replaceState(null, '', '#' + code);
+    $('code').textContent = fmtCode(code);
+    $('share').textContent = shareUrl(code);
+    $('me').textContent = ROLE[role] + (role === 'watcher' ? ' (받기만 합니다)' : '');
+    $('send').disabled = $('burst').disabled = role === 'watcher';
+    show('lobby', false);
+    show('room', true);
+    show('logCard', true);
+    renderPeers();
+    summary();
+  }
+
+  function renderPeers() {
+    var list = net.peerList();
+    var other = net.role === 'host' ? 'guest' : net.role === 'guest' ? 'host' : null;
+    var watchers = list.filter(function (p) { return p.role === 'watcher'; }).length;
+    if (other) {
+      var here = list.some(function (p) { return p.role === other; });
+      $('peer').innerHTML = '';
+      var span = document.createElement('span');
+      span.className = here ? 'good' : 'bad';
+      span.textContent = ROLE[other] + (here ? ' 들어와 있음' : ' 없음');
+      $('peer').appendChild(span);
+    } else {
+      var names = list.filter(function (p) { return p.role !== 'watcher'; }).map(function (p) { return ROLE[p.role]; });
+      $('peer').textContent = names.length ? names.join(', ') + ' 들어와 있음' : '아무도 없음';
+    }
+    $('watchers').textContent = watchers + (net.role === 'watcher' ? 1 : 0) + '명';
+  }
+
+  net.onStatus(function (s) {
+    T.relays = s;
+    $('relays').textContent = s.relays ? s.relays + '곳 중 ' + s.relaysUp + '곳 연결' : '-';
+    $('relays').className = s.relaysUp ? '' : 'bad';
+    if (s.waitingHost) say('lobbyMsg', '방장이 들어오기를 기다리는 중입니다…', true);
+  });
+
+  net.onMessage(function (data, info) {
+    var now = Date.now();
+    count++;
+    var key = info.from;
+    if (lastFrom[key] !== undefined && data.n !== lastFrom[key] + 1) gaps += Math.max(0, data.n - lastFrom[key] - 1);
+    lastFrom[key] = data.n;
+    T.got.push({ from: info.from, n: data.n, seq: info.seq, t: data.t, at: now });
+    addLine('#' + data.n + ' · ' + ROLE[info.from] + '에게서', '');
+    summary();
+  });
+
+  net.onState(function (state, info) {
+    var n = state && typeof state.sent === 'number' ? state.sent : info.seq;
+    T.states.push({ from: info.from, sent: n, seq: info.seq });
+    lastFrom[info.from] = info.seq;
+    addLine(ROLE[info.from] + '의 최신 상태로 맞춤: ' + ROLE[info.from] + '이 보낸 수 ' + n, 'note');
+  });
+
+  net.onPeer(function (e) {
+    T.peers.push(e.type + ':' + e.role);
+    addLine(ROLE[e.role] + (e.type === 'join' ? '이 들어왔습니다' : '이 나갔습니다'), 'note');
+    renderPeers();
+  });
+
+  function sendOne() {
+    var n = net.sent + 1;
+    if (net.send({ n: n, t: Date.now() })) addLine('#' + n + ' 보냄', 'mine');
+  }
+
+  function fail(where, e) {
+    var why = {
+      NO_ROOM: '그 코드의 방이 없습니다. 숫자를 다시 확인해 주세요.',
+      BAD_CODE: '방 코드는 숫자 6자리입니다.',
+      NO_RELAY: '중계 서버에 붙지 못했습니다. 인터넷 연결을 확인해 주세요.',
+      NO_CODE: '빈 방 코드를 찾지 못했습니다. 다시 눌러 주세요.',
+    }[e && e.code] || '문제가 생겼습니다: ' + (e && e.message);
+    T.errors.push((e && e.code) || String(e));
+    say(where, why);
+    $('create').disabled = $('join').disabled = false;
+  }
+
+  function join(code) {
+    $('create').disabled = $('join').disabled = true;
+    say('lobbyMsg', '들어가는 중…', true);
+    net.joinRoom(code).then(function (role) {
+      say('lobbyMsg', '');
+      enterRoom(net.code, role);
+    }, function (e) {
+      if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+      fail('lobbyMsg', e);
+    });
+  }
+
+  $('create').onclick = function () {
+    $('create').disabled = $('join').disabled = true;
+    say('lobbyMsg', '방을 여는 중…', true);
+    net.createRoom().then(function (code) {
+      say('lobbyMsg', '');
+      enterRoom(code, 'host');
+    }, function (e) { fail('lobbyMsg', e); });
+  };
+  $('join').onclick = function () { join($('codeInput').value); };
+  $('codeInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') join($('codeInput').value); });
+  $('send').onclick = sendOne;
+  $('burst').onclick = function () { for (var i = 0; i < 10; i++) sendOne(); };
+  $('leave').onclick = function () {
+    net.leave();
+    history.replaceState(null, '', location.pathname + location.search);
+    location.reload();
+  };
+  $('copy').onclick = function () {
+    var url = shareUrl(net.code);
+    function done() { say('roomMsg', '주소를 복사했습니다.', true); }
+    try {
+      navigator.clipboard.writeText(url).then(done, function () { say('roomMsg', '복사가 막혀 있습니다. 위 주소를 길게 눌러 복사해 주세요.'); });
+    } catch (e) {
+      say('roomMsg', '복사가 막혀 있습니다. 위 주소를 길게 눌러 복사해 주세요.');
+    }
+  };
+
+  // 주소 뒤에 방 코드가 있으면(새로 고침, 받은 링크) 그 방으로 바로 들어간다.
+  var fromHash = AlkkagiNet.normalizeCode(location.hash.slice(1));
+  if (fromHash) {
+    $('codeInput').value = fromHash;
+    join(fromHash);
+  }
+})();
+</script>
