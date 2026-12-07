@@ -511,7 +511,10 @@
     return new Promise(function (resolve) {
       var timer = null;
       function check() {
-        if (self.closed) return;
+        if (self.closed) {
+          clearInterval(timer);
+          return true;
+        }
         var r = self.roster;
         var role = r.host === self.me ? 'host' : r.guest === self.me ? 'guest' : r.guest ? 'watcher' : null;
         if (role) {
