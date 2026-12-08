@@ -61,7 +61,7 @@
       target: 'stone',
       color: '#b5651d',
       mark: '만',
-      stone: { mass: 12, flick: 1 } // 12/8 5판: 6 → 12(Liz 임시 값. 오너 21시 20분 "무게관려된거더 강하게"). 나가는 빠르기는 기본 ÷ √12(약 0.29배)
+      stone: { mass: 12, flick: 1 } // 5판: 6 → 12(임시 값, plan.md 5판). 나가는 빠르기는 기본 ÷ √12(약 0.29배)
     },
     {
       id: 'feather',
@@ -71,7 +71,7 @@
       short: '돌 하나가 절반 무게. 1.6배 빠르게 쏜다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'silver',
       axis: 'attack',
-      excluded: true, // 12/8 16시 15분 오너: "의미없는 증강 느낌". 선택지와 시험판에 안 나온다
+      excluded: true, // 묶음에서 뺐다(plan.md 4판). 선택지와 시험판에 안 나온다
       target: 'stone',
       color: '#2aa7c9',
       mark: '깃',
@@ -110,7 +110,7 @@
       short: '판마다 한 번, 처음 부딪힌 자리에서 터진다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'gold',
       axis: 'attack',
-      excluded: true, // 12/8 오너: 한 번에 여럿·크기·무지개는 뺀다. 선택지와 시험판에 안 나온다
+      excluded: true, // 묶음에서 뺐다(plan.md 3판: 한 번에 여럿·크기·무지개). 선택지와 시험판에 안 나온다
       target: 'player',
       color: '#e0422f',
       toggle: { label: '폭탄', default: true },
@@ -150,7 +150,7 @@
       }
     },
 
-    // ---------- 시험 증강(augments.md 후보. 오너가 쳐 보고 고르게 기본으로 꺼 둔다) ----------
+    // ---------- 시험 증강(augments.md 후보. 쳐 보고 고르게 기본으로 꺼 둔다) ----------
     {
       id: 'sticky',
       no: 10,
@@ -195,7 +195,7 @@
       grade: 'gold',
       axis: 'attack',
       trial: true,
-      excluded: true, // 12/8 16시 15분 오너: "의미없는 증강 느낌"
+      excluded: true, // 묶음에서 뺐다(plan.md 4판)
       target: 'player',
       color: '#00897b',
       value: { keep: 0.9 },
@@ -221,7 +221,7 @@
       grade: 'silver',
       axis: 'gamble',
       trial: true,
-      excluded: true, // 12/8 16시 15분 오너: "의미없는 증강 느낌"
+      excluded: true, // 묶음에서 뺐다(plan.md 4판)
       target: 'stone',
       color: '#f57c00',
       mark: '고',
@@ -235,7 +235,7 @@
       short: '돌 하나가 1.5배 커진다. 표적도 커진다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'gold',
       axis: 'attack',
-      excluded: true, // 12/8 오너: 한 번에 여럿·크기·무지개는 뺀다. 선택지와 시험판에 안 나온다
+      excluded: true, // 묶음에서 뺐다(plan.md 3판: 한 번에 여럿·크기·무지개). 선택지와 시험판에 안 나온다
       trial: true,
       target: 'stone',
       color: '#8e24aa',
@@ -253,7 +253,7 @@
       trial: true,
       target: 'player',
       color: '#6d4c41',
-      value: { at: 2, mass: 4 }, // 12/8 5판: 2 → 4(Liz 임시 값). 만근추(12배)와 겹치면 더 큰 쪽 하나만
+      value: { at: 2, mass: 4 }, // 5판: 2 → 4(임시 값). 만근추(12배)와 겹치면 더 큰 쪽 하나만
       hooks: {
         // 누가 치든 돌이 나가기 직전에 본다. 내 돌이 2개 이하면 무게 2배. 이미 더 무거운 돌(만근추 6배)은 그대로
         beforeShot: function (ctx) {
@@ -276,7 +276,7 @@
       short: '내 돌이 하나 남으면 한 차례에 두 번 친다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'gold',
       axis: 'attack',
-      excluded: true, // 12/8 오너: 한 번에 여럿·크기·무지개는 뺀다. 선택지와 시험판에 안 나온다
+      excluded: true, // 묶음에서 뺐다(plan.md 3판: 한 번에 여럿·크기·무지개). 선택지와 시험판에 안 나온다
       trial: true,
       target: 'player',
       color: '#d4a017',
@@ -366,7 +366,7 @@
       short: '판마다 한 번, 튕긴 돌이 둘로 갈라져 나간다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'gold',
       axis: 'attack',
-      excluded: true, // 12/8 오너: 한 번에 여럿·크기·무지개는 뺀다. 선택지와 시험판에 안 나온다
+      excluded: true, // 묶음에서 뺐다(plan.md 3판: 한 번에 여럿·크기·무지개). 선택지와 시험판에 안 나온다
       trial: true,
       target: 'player',
       color: '#7cb342',
@@ -473,7 +473,7 @@
       aim: { wobble: 0.5, zone: 1.6 } // 흔들림 폭 배수, 타이밍 막대 가운데 칸 배수(화면이 쓴다)
     },
 
-    // ---------- 12/8 5판 뒷부분: 새 증강 다섯(Liz가 임시로 고름, 오너가 고르면 바꾼다). 설정 "새 증강: 빼기"면 묶음에서 빠진다 ----------
+    // ---------- 5판 뒷부분: 새 증강 다섯(임시 묶음, plan.md 5판 뒷부분). 설정 "새 증강: 빼기"면 묶음에서 빠진다 ----------
     {
       id: 'dice',
       no: 38,

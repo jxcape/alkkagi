@@ -32,8 +32,8 @@
   // 밖에서 부르는 함수는 모두 첫 인자인 경기로 useDims 를 먼저 부른다(맨 아래 내보내기에서 감싼다)
   var SIZES = {
     normal: { w: 420, h: 600, stones: 5 }, // 4판 그대로
-    wide: { w: 500, h: 800, stones: 7 }, // 넓게(기본, Liz 임시 값)
-    huge: { w: 600, h: 960, stones: 7 } // 아주 넓게(Liz 임시 값)
+    wide: { w: 500, h: 800, stones: 7 }, // 넓게(기본, 임시 값)
+    huge: { w: 600, h: 960, stones: 7 } // 아주 넓게(임시 값)
   };
   var SIZE_NAMES = ['normal', 'wide', 'huge'];
   var W = 420;
@@ -109,12 +109,12 @@
     s.carry = src.carry === 'match' ? 'match' : 'round';
     // 흔들리는 화살표: 없음 / 약 / 중(기본) / 강. 화면(ui.js)이 쓰고, 치는 쪽 기기에서 방향이 정해진다
     s.wobble = WOBBLES.indexOf(src.wobble) >= 0 ? src.wobble : 'mid';
-    // 치는 법: 타이밍 막대(기본, 12/8 15시 45분) / 흔들리는 화살표. 빗나감: 확률로(기본) / 벗어난 만큼. 둘 다 화면이 쓴다
+    // 치는 법: 타이밍 막대(기본) / 흔들리는 화살표. 빗나감: 확률로(기본) / 벗어난 만큼. 둘 다 화면이 쓴다
     s.aimMode = src.aimMode === 'wobble' ? 'wobble' : 'bar';
     s.miss = src.miss === 'scale' ? 'scale' : 'chance';
-    // 선물: 바로 받기(기본, 12/8 16시 15분 오너) / 세 장에서 고르기 / 없음
+    // 선물: 바로 받기(기본) / 세 장에서 고르기 / 없음
     s.gift = GIFT_MODES.indexOf(src.gift) >= 0 ? src.gift : 'instant';
-    // 긴 판: 살얼음(기본) / 없음. 12/8 4판 고침(Liz가 임시로 정함)
+    // 긴 판: 살얼음(기본) / 없음. 임시 값(plan.md 4판)
     s.longRound = src.longRound === 'off' ? 'off' : 'thin';
     // 판 크기: 보통 / 넓게(기본) / 아주 넓게. 돌 수를 안 정했으면 그 크기의 기본 돌 수
     s.boardSize = SIZE_NAMES.indexOf(src.boardSize) >= 0 ? src.boardSize : 'wide';
@@ -168,7 +168,7 @@
     for (var i = 0; i < l.length; i++) if (l[i].id === id) return true;
     return false;
   }
-  // 같은 축 덤(Liz가 임시로 정함): 가진 증강 가운데 같은 축이 두 장이면 켜진다(등급은 안 따진다)
+  // 같은 축 덤(임시 값, plan.md 5판 뒷부분): 가진 증강 가운데 같은 축이 두 장이면 켜진다(등급은 안 따진다)
   var SYN = { attackZone: 1.4, attackWobble: 0.7, cut: 1.5 }; // 공격: 가운데 칸 ×1.4(화살표는 흔들림 ×0.7). 판: 상대 쪽 가장자리를 돌 반지름의 1.5배만큼 깎는다
   var AXES = ['attack', 'survive', 'board', 'gamble'];
   function axisCounts(m, p) {
@@ -571,7 +571,7 @@
   }
 
   function thinOn(m) { return m.mode === 'match' && m.settings.longRound === 'thin'; } // 예전 판이 저장한 경기(칸 없음)는 살얼음 없이
-  // 판 크기마다 시작 샷 수와 한 판 한도(5판: 돌이 늘고 판이 길어져 다시 맞췄다. Liz 임시 값)
+  // 판 크기마다 시작 샷 수와 한 판 한도(5판: 돌이 늘고 판이 길어져 다시 맞췄다. 임시 값)
   // 아무렇게나 치는 200경기에서 살얼음이 걸린 판: 보통 4.5%, 넓게 4.4%, 아주 넓게 4.2%. 만근추끼리 60판 가장 긴 판 71·78·81샷
   var THIN_BY = { normal: { start: 52, limit: 130 }, wide: { start: 62, limit: 160 }, huge: { start: 62, limit: 170 } };
   function thinOf(m) { return THIN_BY[(m && m.settings && m.settings.boardSize) || 'normal'] || THIN_BY.normal; }
@@ -957,7 +957,6 @@
   }
 
   // ---------- 선물 ----------
-  // 12/8 16시 15분 오너: "몇몇 선물같은? 오브젝트도 놔두고 거기갔을때 증강이나 뭐 효과받는식도 괜찮을듯".
   // 판 위의 상자에 돌이 닿으면(누가 쳐서 닿았든) 그 돌의 주인이 받는다. 상자는 돌을 막지 않는다.
   // 열린 상자는 사라지고, 차례가 GIFT.respawnTurns 번 넘어간 뒤 빈 자리에 새로 생긴다(씨앗 난수라 두 기기에서 같다)
   var GIFT = { count: 3, r: 0.75, respawnTurns: 3, band: [0.3, 0.7] }; // r: 돌 반지름에 대한 배수. band: 새로 생기는 높이(판 세로의 몫)
@@ -2048,7 +2047,7 @@
 
   var API = {
     // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
-    BUILD: '2026-12-09a',
+    BUILD: '2026-12-09b',
     W: W,
     H: H,
     DT: DT,

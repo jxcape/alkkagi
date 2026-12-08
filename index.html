@@ -355,6 +355,10 @@
   .bar .row.scroll::-webkit-scrollbar { display: none; }
   .bar .row.scroll .chip-btn { flex: none; }
   .bar .row.scroll .chip { flex: none; }
+  /* 눕힌 판의 옆 띠(너비 108px): 증강 글을 옆으로 밀지 않고 띠 안에서 줄을 바꿔 다 보인다. 띠는 판 바깥 자리라 돌을 가리지 않는다 */
+  .stage.land .bar .row.scroll { flex-wrap: wrap; overflow-x: visible; touch-action: auto; }
+  .stage.land .bar .row.scroll .chip, .stage.land .bar .row.scroll .chip-btn { flex: 0 1 auto; max-width: 100%; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+  .stage.land .bar .row.scroll .chip { flex-wrap: wrap; line-height: 1.25; border-radius: 10px; }
 
   /* 6판 맵 */
   .map-pick { width: 100%; max-width: 340px; display: flex; flex-direction: column; gap: 6px; }
@@ -409,7 +413,7 @@
         <div class="set-row"><label for="s-stoneRadius">돌 크기</label><input type="range" id="s-stoneRadius"><span class="val" id="v-stoneRadius"></span></div>
         <div class="set-row col"><label>증강 고르는 때</label><div class="seg wide five" id="seg-when"><button data-when="kill">킬하면</button><button data-when="every3">3번마다</button><button data-when="every2">2번마다</button><button data-when="loss">돌 잃을 때</button><button data-when="start">판 시작만</button></div></div>
         <div class="set-row"><label>증강 넘기기</label><div class="seg" id="seg-carry"><button data-carry="round">판마다 새로</button><button data-carry="match">경기 끝까지</button></div></div>
-        <div class="set-row col"><label>새 증강(주사위·앙갚음·판돈·지원군·울타리와 같은 축 덤. Liz가 임시로 고름)</label><div class="seg wide" id="seg-newaug"><button data-newaug="on">넣기</button><button data-newaug="off">빼기</button></div></div>
+        <div class="set-row col"><label>새 증강(주사위·앙갚음·판돈·지원군·울타리와 같은 축 덤. 임시 묶음)</label><div class="seg wide" id="seg-newaug"><button data-newaug="on">넣기</button><button data-newaug="off">빼기</button></div></div>
         <div class="set-row col"><label>맵 요소(바다의 물 저항, 숲의 나무, 솟는 벽, 맵별 증강. 빼면 크리스마스 판만, h와 같은 규칙)</label><div class="seg wide" id="seg-mapels"><button data-mapels="on">넣기</button><button data-mapels="off">빼기</button></div></div>
         <div class="set-row col"><label>판 크기(돌 크기는 그대로, 판만 넓어진다. 고르면 돌 수가 그 크기의 기본으로 바뀐다)</label><div class="seg wide" id="seg-size"><button data-size="normal">보통</button><button data-size="wide">넓게</button><button data-size="huge">아주 넓게</button></div></div>
         <div class="set-row"><label>판 방향</label><div class="seg" id="seg-orient"><button data-orient="auto">자동</button><button data-orient="portrait">세로</button></div></div>
