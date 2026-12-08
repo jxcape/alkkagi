@@ -135,6 +135,7 @@
 
   // 화면 좌표 <-> 판 좌표(판 가운데를 기준으로 L.ang 만큼 돌린다)
   function toWorld(cx, cy) {
+    relayout(); // 방금 바뀐 화면 방향(손님의 반 바퀴, 눕힌 판)을 바로 쓴다
     var r = canvas.getBoundingClientRect();
     var px = (cx - r.left - L.cx) / L.scale;
     var py = (cy - r.top - L.cy) / L.scale;
@@ -142,6 +143,7 @@
     return { x: px * c + py * sn + L.bw / 2, y: -px * sn + py * c + L.bh / 2 };
   }
   function toClient(x, y) {
+    relayout();
     var r = canvas.getBoundingClientRect();
     var dx = x - L.bw / 2, dy = y - L.bh / 2;
     var c = Math.cos(L.ang), sn = Math.sin(L.ang);
@@ -255,12 +257,13 @@
   function clearAim() {
     ui.aim = null;
     ui.hold = null;
+    ui.pendingShot = null;
   }
   // 치기 단추나 스페이스를 누르기 시작했다. 표시는 막대의 한쪽 끝(매번 무작위)에서 출발한다
   function startHold(src, pointerId) {
     // 통신이 잠깐 상태를 맞추는 동안(칠 수 없는 한두 프레임)에도 내 차례면 누르기를 받는다. 떼는 순간 못 치면 알리고 조준은 남긴다
     var mine = !online() || (ui.session && ui.session.me === ui.m.turn);
-    if (!ui.aim || ui.hold || !ui.m || ui.m.phase !== 'aim' || !mine) return false;
+    if (!ui.aim || ui.hold || ui.pendingShot || !ui.m || ui.m.phase !== 'aim' || !mine) return false;
     ui.hold = { src: src, pointerId: pointerId, t0: performance.now(), from: Math.random() < 0.5 ? 0 : 1 };
     return true;
   }
@@ -279,8 +282,20 @@
     // 화면에서 표시가 벗어난 쪽(왼쪽/오른쪽)으로 휜다. 화면 아래로 가는 샷(한 기기에서 백)은 시계·반시계가 거꾸로다
     var screenDy = a.dx * Math.sin(L.ang) + a.dy * Math.cos(L.ang);
     var dir = A.turnDir(a.dx, a.dy, screenDy > 0 ? -j.deg : j.deg);
+    var action = { type: 'flick', player: m.turn, stone: a.idx, dx: dir.dx, dy: dir.dy, strength: a.k };
+    if (online() && ui.session && !ui.session.canAct()) {
+      // 통신이 잠깐 상태를 맞추는 중: 판정한 샷을 들고 있다가 맞춰지면 바로 보낸다(2.5초 안). 판정과 방향은 그대로
+      ui.pendingShot = { action: action, j: j, dir: dir, a: a, pos: pos, until: now + 2500 };
+      toast('맞추는 중… 맞춰지면 바로 나간다', '#ffcc33');
+      return;
+    }
+    fireStrike(action, j, dir, a, pos, now);
+  }
+  // 판정한 샷을 보낸다. 받아들여지면 결과 글과 휜 방향을 보인다
+  function fireStrike(action, j, dir, a, pos, now) {
+    var m = ui.m;
     var st = m.stones[a.stoneId];
-    var r = submit({ type: 'flick', player: m.turn, stone: a.idx, dx: dir.dx, dy: dir.dy, strength: a.k });
+    var r = submit(action);
     if (!r || !r.ok) {
       if (online()) toast('상대와 맞추는 중이라 못 쳤다. 다시 눌러 주세요', '#e0422f');
       return; // 조준은 그대로 둔다
@@ -1911,6 +1926,16 @@
     if (ui.placing && (!ui.m || ui.m.phase !== 'pick' || !canControl(ui.m.pick.player))) ui.placing = null;
     // 당기는 중에는 차례가 정말 바뀌었을 때만 놓친다. 통신이 잠깐 상태를 맞추는 동안(칠 수 없는 한두 프레임)에는 그대로 둔다
     if (ui.drag && (!ui.m || ui.m.phase !== 'aim' || (online() && !(ui.session && ui.session.me === ui.m.turn)))) endDrag();
+    if (ui.pendingShot) {
+      var ps = ui.pendingShot;
+      if (!ui.m || ui.m.phase !== 'aim' || ui.m.turn !== ps.action.player || now > ps.until) {
+        ui.pendingShot = null;
+        if (now > ps.until) toast('맞추는 중이라 못 쳤다. 다시 눌러 주세요', '#e0422f');
+      } else if (!online() || (ui.session && ui.session.canAct())) {
+        ui.pendingShot = null;
+        fireStrike(ps.action, ps.j, ps.dir, ps.a, ps.pos, now);
+      }
+    }
     if (ui.aim) {
       var ast = ui.m && ui.m.stones[ui.aim.stoneId];
       if (!ui.m || ui.m.phase !== 'aim' || ui.m.turn !== ui.aim.owner || !ast || !ast.alive || ast.owner !== ui.aim.owner || (online() && !(ui.session && ui.session.me === ui.m.turn))) clearAim();
