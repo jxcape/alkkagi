@@ -155,7 +155,7 @@
     if (!s) return;
     e.preventDefault();
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 없어도 된다 */ }
-    ui.drag = { pointerId: e.pointerId, stoneId: s.id, sx: e.clientX, sy: e.clientY, fx: w.x, fy: w.y, armed: false };
+    ui.drag = { pointerId: e.pointerId, stoneId: s.id, sx: e.clientX, sy: e.clientY, fx: w.x, fy: w.y, armed: false, t0: performance.now() };
     stage.classList.add('dragging'); // 당기는 손가락이 띠 위로 가도 보이게 띠를 흐리게
   }
 
@@ -176,7 +176,11 @@
     var len = Math.hypot(px, py);
     var cancel = !d.armed || len <= s.r; // 돌 위로 되돌려 놓으면 취소
     var k = cancel ? 0 : Math.min(1, Math.max(0.02, (len - s.r) / (A.CONST.MAX_PULL - s.r)));
-    return { s: s, px: px, py: py, len: len, cancel: cancel, k: k };
+    // 흔들리는 화살표: 당긴 반대 방향을 흔들림 각도만큼 돌린 쪽으로 나간다. 놓는 순간의 각도가 그대로 치는 자료에 담긴다
+    var ang = cancel ? 0 : A.wobbleAngle(ui.m, s.owner, k, (performance.now() - (d.t0 || 0)) / 1000);
+    var bx = len > 0 ? -px / len : 0, by = len > 0 ? -py / len : -1;
+    var ca = Math.cos(ang), sa = Math.sin(ang);
+    return { s: s, px: px, py: py, len: len, cancel: cancel, k: k, ang: ang, dx: bx * ca - by * sa, dy: bx * sa + by * ca };
   }
 
   function endDrag() {
@@ -196,7 +200,8 @@
     var aim = aimOf(d);
     endDrag();
     if (aim.cancel || !m || m.phase !== 'aim') return;
-    submit({ type: 'flick', player: m.turn, stone: aim.s.idx, dx: -aim.px, dy: -aim.py, strength: aim.k });
+    var r = submit({ type: 'flick', player: m.turn, stone: aim.s.idx, dx: aim.dx, dy: aim.dy, strength: aim.k });
+    if (online() && (!r || !r.ok)) toast('상대와 맞추는 중이라 못 쳤다. 다시 당기세요', '#e0422f');
   }
 
   function onCancel(e) {
@@ -260,6 +265,13 @@
           break;
         case 'blast':
           effect('blast', { x: e.x, y: e.y, r: e.r, dur: 520 });
+          break;
+        case 'mine':
+          effect('flash', { x: e.x, y: e.y, r: e.r, dur: 420 });
+          toast('지뢰가 터졌다!', '#d84315');
+          break;
+        case 'pillar':
+          effect('pillarHit', { x: e.x, y: e.y, dur: 360 });
           break;
         case 'augment':
           toast(NAMES[e.player] + ' · ' + e.text, A.BY_ID[e.id] ? A.BY_ID[e.id].color : null);
@@ -349,6 +361,85 @@
   }
 
   // 구멍(시험 증강)
+  // 판을 바꾸는 증강: 늪, 튕김 기둥, 지뢰, 뒷바람
+  function drawBoardItems(m, now) {
+    var u = 1 / L.scale;
+    (A.spotItems(m, 'swamp') || []).forEach(function (sw) {
+      g.save();
+      var gr = g.createRadialGradient(sw.x, sw.y, sw.r * 0.2, sw.x, sw.y, sw.r);
+      gr.addColorStop(0, 'rgba(70, 90, 40, 0.85)');
+      gr.addColorStop(1, 'rgba(90, 110, 50, 0.55)');
+      g.fillStyle = gr;
+      g.beginPath();
+      g.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = 'rgba(40, 55, 20, 0.9)';
+      g.lineWidth = 2 * u;
+      g.setLineDash([5 * u, 4 * u]);
+      g.stroke();
+      g.restore();
+    });
+    (A.spotItems(m, 'pillar') || []).forEach(function (pl) {
+      g.save();
+      var gr = g.createRadialGradient(pl.x - pl.r * 0.3, pl.y - pl.r * 0.3, pl.r * 0.1, pl.x, pl.y, pl.r);
+      gr.addColorStop(0, '#eef1f4');
+      gr.addColorStop(1, '#5f6b77');
+      g.fillStyle = gr;
+      g.beginPath();
+      g.arc(pl.x, pl.y, pl.r, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#2f3740';
+      g.lineWidth = 3 * u;
+      g.stroke();
+      g.restore();
+      ring(pl.x, pl.y, pl.r * 0.45, '#2f3740', 2 * u);
+    });
+    (A.spotItems(m, 'mine') || []).forEach(function (mn) {
+      var blink = 0.5 + 0.5 * Math.sin(now / 180);
+      g.save();
+      g.fillStyle = '#2b2b2b';
+      g.beginPath();
+      g.arc(mn.x, mn.y, mn.r, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#d84315';
+      g.lineWidth = 3 * u;
+      for (var k = 0; k < 8; k++) {
+        var a = (k / 8) * Math.PI * 2;
+        g.beginPath();
+        g.moveTo(mn.x + Math.cos(a) * mn.r, mn.y + Math.sin(a) * mn.r);
+        g.lineTo(mn.x + Math.cos(a) * (mn.r + 5 * u), mn.y + Math.sin(a) * (mn.r + 5 * u));
+        g.stroke();
+      }
+      g.fillStyle = 'rgba(255, 70, 40,' + (0.5 + 0.5 * blink) + ')';
+      g.beginPath();
+      g.arc(mn.x, mn.y, mn.r * 0.4, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    });
+    var wind = A.windOf(m);
+    if (wind) {
+      // 바람이 부는 쪽으로 흐르는 줄
+      g.save();
+      g.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      g.lineWidth = 2 * u;
+      var phase = (now / 1000) * 60 * wind.dir;
+      for (var col = 0; col < 7; col++) {
+        var x = (A.W * (col + 0.5)) / 7;
+        for (var row = -1; row < 6; row++) {
+          var y0 = ((row * 80 + phase + col * 37) % (A.H + 80) + A.H + 80) % (A.H + 80) - 40;
+          g.beginPath();
+          g.moveTo(x, y0);
+          g.lineTo(x, y0 + wind.dir * 22);
+          g.lineTo(x - 5, y0 + wind.dir * 14);
+          g.moveTo(x, y0 + wind.dir * 22);
+          g.lineTo(x + 5, y0 + wind.dir * 14);
+          g.stroke();
+        }
+      }
+      g.restore();
+    }
+  }
+
   function drawHoles(m) {
     var hs = A.holesOf ? A.holesOf(m) : null;
     if (!hs) return;
@@ -446,6 +537,7 @@
   function drawAim(now) {
     var d = ui.drag;
     var aim = aimOf(d);
+    d.ang = aim.ang; // 자동 조작 확인용(지금 흔들린 각도)
     var s = aim.s;
     var u = 1 / L.scale;
     var up = ui.flip ? 1 : -1; // 화면 위쪽
@@ -465,8 +557,8 @@
       g.restore();
       return;
     }
-    var dx = -aim.px / aim.len;
-    var dy = -aim.py / aim.len;
+    var dx = aim.dx;
+    var dy = aim.dy;
     var len = 30 + aim.k * 190 * Math.min(s.flick, 1.6);
     var color = 'hsl(' + Math.round(120 - 120 * aim.k) + ', 85%, 55%)';
     var x0 = s.x + dx * (s.r + 4);
@@ -547,6 +639,15 @@
         g.fill();
         g.restore();
         ring(f.x, f.y, f.r * Math.min(1, t * 1.6), 'rgba(224,66,47,' + (1 - t) + ')', 5 * u);
+      } else if (f.kind === 'flash') {
+        g.save();
+        g.fillStyle = 'rgba(255, 240, 180,' + (0.9 * (1 - t)) + ')';
+        g.beginPath();
+        g.arc(f.x, f.y, f.r * (0.4 + 0.6 * t), 0, Math.PI * 2);
+        g.fill();
+        g.restore();
+      } else if (f.kind === 'pillarHit') {
+        ring(f.x, f.y, (6 + 26 * t) * u, 'rgba(120, 220, 255,' + (1 - t) + ')', 4 * u);
       } else if (f.kind === 'name') {
         g.save();
         g.globalAlpha = t < 0.7 ? 1 : (1 - t) / 0.3;
@@ -576,6 +677,7 @@
     drawBoard();
     drawIce(m);
     drawHoles(m);
+    drawBoardItems(m, now);
     var u = 1 / L.scale;
     var pulse = 0.5 + 0.5 * Math.sin(now / 260);
     // 차례인 사람 돌에 금색 테
@@ -605,7 +707,7 @@
 
   function chipHtml(a, p, interactive) {
     var where = a.stone !== null && a.stone !== undefined ? ' ' + (a.stone + 1) + '번 돌' : '';
-    var html = '<span class="chip" style="--c:' + a.color + '"><b>' + esc(a.name) + '</b>' + esc(where) + (a.status ? ' <span class="st">' + esc(a.status) + '</span>' : '') + '</span>';
+    var html = '<span class="chip" style="--c:' + a.color + '">' + axisTag(A.BY_ID[a.id]) + '<b>' + esc(a.name) + '</b>' + esc(where) + (a.status ? ' <span class="st">' + esc(a.status) + '</span>' : '') + '</span>';
     if (a.toggle && interactive) {
       html += '<button class="chip-btn' + (a.toggle.on ? ' on' : '') + '" style="--c:' + a.color + '" data-toggle="' + a.id + '" data-player="' + p + '">' + esc(a.toggle.label) + (a.toggle.on ? ' 켜짐' : ' 꺼짐') + '</button>';
     } else if (a.toggle && online()) {
@@ -656,7 +758,7 @@
       topEl.className = 'bar top';
       topEl.innerHTML = '<div class="row"><span class="who"><span class="dot p1"></span>백 돌은 과녁</span></div>' +
         '<div class="row"><span class="empty-note">흑 돌을 당겨 쳐 본다. 차례와 승패가 없다. 아래 줄을 옆으로 밀면 증강이 더 있다.</span></div>';
-      var row = A.AUGMENTS.map(function (a) {
+      var row = A.AUGMENTS.filter(function (a) { return !a.excluded; }).map(function (a) {
         var on = m.sandboxOn[a.id];
         var st = '';
         if (on) {
@@ -704,9 +806,14 @@
   function whereText(a) {
     return a.target === 'stone' ? '돌 하나에 붙는다' : a.target === 'spot' ? '판의 한 자리에 뚫는다' : '나에게 붙는다';
   }
+  var AXIS = { survive: ['생존', '#2e9e5b'], attack: ['공격', '#e0422f'], board: ['판', '#2a7fd4'], gamble: ['도박', '#9b59b6'] };
+  function axisTag(a) {
+    var ax = AXIS[a.axis];
+    return ax ? '<span class="axis-tag" style="--ac:' + ax[1] + '">' + ax[0] + '</span>' : '';
+  }
   function cardFront(id) {
     var a = A.BY_ID[id];
-    return '<div class="face front" style="--c:' + a.color + '"><span class="pmark">' + esc(a.mark || a.name.charAt(0)) + '</span>' +
+    return '<div class="face front" style="--c:' + a.color + '">' + axisTag(a) + '<span class="pmark">' + esc(a.mark || a.name.charAt(0)) + '</span>' +
       '<div class="pname">' + esc(a.name) + '</div><div class="pshort">' + esc(a.short || a.desc) + '</div><div class="pwhere">' + esc(whereText(a)) + '</div></div>';
   }
   function setCard(btn, id) {
@@ -740,7 +847,9 @@
     var p = m.pick.player;
     var key = [m.gen, m.round, p, m.owned[p].length, m.pick.mid ? 1 : 0, m.pick.offer.length].join(':');
     var who = online() ? '내가 고를 차례(' + NAMES[p] + ')' : josa(NAMES[p], '이', '가') + ' 고를 차례';
-    var sub = m.pick.mid ? '판 중간 고르기. 하나를 더 쌓는다.' : '고른 증강은 경기 끝까지 쌓인다.';
+    var keep = (m.settings.carry || 'match') === 'round' ? '이 판 끝까지' : '경기 끝까지';
+    var gradeName = m.pick.grade === 'gold' ? '금' : m.pick.grade === 'silver' ? '은' : '';
+    var sub = (m.pick.mid ? ((m.settings.pickWhen || 'start') === 'kill' ? '킬! 하나를 더 쌓는다. ' : '판 중간 고르기. 하나를 더 쌓는다. ') : '고른 증강은 ' + keep + ' 쌓인다. ') + (gradeName ? '이번 카드는 ' + gradeName + '.' : '');
     var view = ui.pickView;
     if (!view || view.key !== key || !$('pcards')) {
       // 새 고르기: 세 장이 뒷면에서 차례로 뒤집혀 나온다
@@ -880,7 +989,7 @@
     $('title-settings').textContent = '지금 설정: 돌 ' + s.stoneCount + '개 · ' + (s.pickMode === 'both' ? '둘 다 고른다' : '진 사람만 고른다') + ' · 힘 ' + s.power.toFixed(2) + ' · 미끄러짐 ' + s.slide.toFixed(2) + ' · 튕김 ' + s.bounce.toFixed(2) + ' · ' + WHEN_NAMES[s.pickWhen] + (s.pool === 'sample' ? ' · 견본 다섯' : '');
   }
 
-  var WHEN_NAMES = { every3: '각자 3번마다 고르기', every2: '각자 2번마다 고르기', loss: '돌 잃을 때 고르기', start: '판 시작에만 고르기' };
+  var WHEN_NAMES = { kill: '킬하면 고르기', every3: '각자 3번마다 고르기', every2: '각자 2번마다 고르기', loss: '돌 잃을 때 고르기', start: '판 시작에만 고르기' };
 
   function signature() {
     var m = ui.m;
@@ -1187,6 +1296,20 @@
       changed('pickWhen');
     });
   });
+  document.querySelectorAll('#seg-carry button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.carry = b.dataset.carry;
+      settings = A.sanitizeSettings(settings);
+      changed('carry');
+    });
+  });
+  document.querySelectorAll('#seg-wobble button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.wobble = b.dataset.wobble;
+      settings = A.sanitizeSettings(settings);
+      changed('wobble');
+    });
+  });
   document.querySelectorAll('#seg-pool button').forEach(function (b) {
     b.addEventListener('click', function () {
       settings.pool = b.dataset.pool;
@@ -1218,7 +1341,7 @@
   function structuralDiff() {
     if (!ui.m || online()) return false;
     var s = ui.m.settings;
-    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool));
+    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry || s.wobble !== settings.wobble));
   }
 
   function fillSettings() {
@@ -1231,6 +1354,8 @@
     document.querySelectorAll('#seg-pick button').forEach(function (b) { b.classList.toggle('on', b.dataset.mode === settings.pickMode); });
     document.querySelectorAll('#seg-when button').forEach(function (b) { b.classList.toggle('on', b.dataset.when === settings.pickWhen); });
     document.querySelectorAll('#seg-pool button').forEach(function (b) { b.classList.toggle('on', b.dataset.pool === settings.pool); });
+    document.querySelectorAll('#seg-carry button').forEach(function (b) { b.classList.toggle('on', b.dataset.carry === settings.carry); });
+    document.querySelectorAll('#seg-wobble button').forEach(function (b) { b.classList.toggle('on', b.dataset.wobble === settings.wobble); });
     $('set-apply').style.display = structuralDiff() ? '' : 'none';
     $('save-note').textContent = storageOk ? '돌 크기는 판 폭에 대한 돌 지름이다. 바꾼 값은 이 기기에 남는다.' : '이 브라우저는 값을 저장하지 못한다. 이번에만 쓴다.';
   }
@@ -1255,7 +1380,8 @@
     }
     if (ui.m) handleEvents(A.drainEvents(ui.m));
     if (ui.placing && (!ui.m || ui.m.phase !== 'pick' || !canControl(ui.m.pick.player))) ui.placing = null;
-    if (ui.drag && (!ui.m || ui.m.phase !== 'aim' || !canControl(ui.m.turn))) endDrag();
+    // 당기는 중에는 차례가 정말 바뀌었을 때만 놓친다. 통신이 잠깐 상태를 맞추는 동안(칠 수 없는 한두 프레임)에는 그대로 둔다
+    if (ui.drag && (!ui.m || ui.m.phase !== 'aim' || (online() && !(ui.session && ui.session.me === ui.m.turn)))) endDrag();
     watchResult();
     syncDom();
     draw(now);

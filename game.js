@@ -86,12 +86,31 @@
       s[k] = v;
     });
     // 증강 고르는 때: 각자 3번 칠 때마다(기본) / 2번 칠 때마다 / 돌을 잃을 때마다 / 판 시작할 때만
-    s.pickWhen = PICK_WHEN.indexOf(src.pickWhen) >= 0 ? src.pickWhen : 'every3';
+    s.pickWhen = PICK_WHEN.indexOf(src.pickWhen) >= 0 ? src.pickWhen : 'kill';
+    // 증강 넘기기: 판마다 새로(기본) / 경기 끝까지
+    s.carry = src.carry === 'match' ? 'match' : 'round';
+    // 흔들리는 화살표: 없음 / 약 / 중(기본) / 강. 화면(ui.js)이 쓰고, 치는 쪽 기기에서 방향이 정해진다
+    s.wobble = WOBBLES.indexOf(src.wobble) >= 0 ? src.wobble : 'mid';
     // 증강 묶음: 전부(기본, 열다섯) / 견본 다섯. 예전 설정의 trial 칸은 이제 쓰지 않는다
     s.pool = src.pool === 'sample' ? 'sample' : 'all';
     return s;
   }
-  var PICK_WHEN = ['every3', 'every2', 'loss', 'start'];
+  var PICK_WHEN = ['kill', 'every3', 'every2', 'loss', 'start'];
+  var WOBBLES = ['none', 'low', 'mid', 'high'];
+  var WOBBLE_DEG = { none: 0, low: 5, mid: 10, high: 16 }; // 꽉 당겼을 때 좌우로 흔들리는 각도
+  var WOBBLE_PERIOD = 1.0; // 한 번 왔다 갔다 하는 데 걸리는 초
+  var SILVER_RATE = 0.6; // 고르기가 열릴 때 은이 나올 비율(나머지 금)
+
+  // 당기는 동안의 흔들림(라디안). 세기 k(0~1)가 클수록 크게, 침착을 가졌으면 줄어든다. t 는 당기기 시작한 뒤 초
+  function wobbleAngle(m, p, k, t) {
+    var deg = WOBBLE_DEG[m.settings.wobble || 'mid'] || 0;
+    if (!deg) return 0;
+    var mul = 1;
+    m.owned[p].forEach(function (o) { var a = BY_ID[o.id]; if (a && a.aim && a.aim.wobble) mul *= a.aim.wobble; });
+    var amp = (deg * Math.PI / 180) * Math.pow(Math.max(0, Math.min(1, k)), 1.5) * mul;
+    return amp * Math.sin((2 * Math.PI * t) / WOBBLE_PERIOD);
+  }
+  function carryOf(m) { return m.settings.carry || 'match'; } // 예전 판의 경기는 경기 끝까지 넘겼다
 
   // 예전 판(a16f314까지)이 저장한 경기에는 pickWhen, pool 칸이 없다. 그 경기는 예전 규칙대로 잇는다
   function pickWhenOf(m) { return m.settings.pickWhen || 'start'; }
@@ -236,6 +255,7 @@
     m.roundTurns = [0, 0]; // 이번 판에 각자 끝낸 차례 수
     m.midPicks = 0; // 이번 판에 연 판 중간 고르기 수
     m.turnLoss = [false, false]; // 이번 차례에 돌을 잃었나
+    m.killPicks = [0, 0]; // 이번 차례에 킬한 샷 수(킬하면 고른다)
     m.turn = m.starter;
     m.shot = null;
     m.acc = 0;
@@ -260,7 +280,7 @@
     var all = poolKindOf(m) === 'all';
     var stoneOk = null;
     return AUGMENTS.filter(function (a) {
-      if (have[a.id] || (a.trial && !all)) return false;
+      if (have[a.id] || a.excluded || (a.trial && !all)) return false;
       if (a.target === 'stone') {
         if (stoneOk === null) stoneOk = stoneSlotsNow(m, p).length > 0;
         return stoneOk;
@@ -273,8 +293,9 @@
   function openPick(m, pickers, mid) {
     pickers = pickers.filter(function (p) { return poolFor(m, p).length > 0; });
     if (!pickers.length) return false;
-    m.pick = { player: pickers[0], queue: pickers.slice(1), offer: [], rerolled: [], discarded: [], mid: !!mid };
-    m.pick.offer = drawOffer(m, pickers[0], []);
+    var grade = rand(m) < SILVER_RATE ? 'silver' : 'gold'; // 세 장이 같은 등급. 판 시작은 둘이 같은 등급
+    m.pick = { player: pickers[0], queue: pickers.slice(1), offer: [], rerolled: [], discarded: [], mid: !!mid, grade: grade };
+    m.pick.offer = drawOffer(m, pickers[0], [], grade);
     m.pick.rerolled = m.pick.offer.map(function () { return false; });
     m.phase = 'pick';
     emit(m, { type: 'pickStart', player: pickers[0], mid: !!mid });
@@ -285,6 +306,13 @@
   function midPickers(m) {
     var when = pickWhenOf(m);
     var order = [m.turn, 1 - m.turn];
+    if (when === 'kill') {
+      // 이번 차례에 상대 돌을 떨어뜨린 샷마다 한 번씩(연타로 밀린 것도 차례가 끝난 뒤 차례로)
+      var out = [];
+      if (m.killPicks) order.forEach(function (p) { for (var i = 0; i < m.killPicks[p]; i++) out.push(p); });
+      m.killPicks = [0, 0];
+      return out;
+    }
     if (when === 'every3' || when === 'every2') {
       var n = when === 'every3' ? 3 : 2;
       if (!m.roundTurns) return [];
@@ -303,8 +331,14 @@
     return [];
   }
 
-  function drawOffer(m, p, avoid) {
+  function drawOffer(m, p, avoid, grade) {
     var pool = poolFor(m, p);
+    if (grade) {
+      // 그 등급에서 셋. 모자라면 다른 등급에서 채운다
+      var same = shuffle(pool.filter(function (id) { return BY_ID[id].grade === grade; }), m);
+      var other = shuffle(pool.filter(function (id) { return BY_ID[id].grade !== grade; }), m);
+      return same.concat(other).slice(0, 3);
+    }
     var fresh = shuffle(pool.filter(function (id) { return avoid.indexOf(id) < 0; }), m);
     var old = shuffle(pool.filter(function (id) { return avoid.indexOf(id) >= 0; }), m);
     return fresh.concat(old).slice(0, 3);
@@ -318,7 +352,11 @@
   function rerollCandidates(m, i) {
     var offer = m.pick.offer;
     var disc = m.pick.discarded || [];
-    return poolFor(m, m.pick.player).filter(function (id) { return offer.indexOf(id) < 0 && disc.indexOf(id) < 0; });
+    var c = poolFor(m, m.pick.player).filter(function (id) { return offer.indexOf(id) < 0 && disc.indexOf(id) < 0; });
+    var g = m.pick.grade;
+    if (!g) return c;
+    var same = c.filter(function (id) { return BY_ID[id].grade === g; });
+    return same.length ? same : c; // 같은 등급에서, 없으면 다른 등급에서
   }
   function canReroll(m, i) {
     if (!m.pick || m.phase !== 'pick') return false;
@@ -358,9 +396,25 @@
     return out;
   }
 
-  // 판의 자리에 거는 증강(구멍)의 반지름
+  // 판의 자리에 거는 증강(구멍, 지뢰, 튕김 기둥, 늪)의 반지름
   function holeRadius(m, a) {
     return m.settings.stoneRadius * ((a && a.value && a.value.r) || 1.1);
+  }
+
+  // 판에 놓인 것들. kind 를 주면 그 종류만(hole, mine, pillar, swamp). 터진 지뢰는 뺀다. 없으면 null
+  function spotItems(m, kind) {
+    var out = null;
+    for (var p = 0; p < 2; p++) {
+      m.owned[p].forEach(function (o) {
+        if (!o.spot || o.used) return;
+        var a = BY_ID[o.id];
+        var k = (a && a.spotKind) || 'hole';
+        if (kind && k !== kind) return;
+        if (!out) out = [];
+        out.push({ x: o.spot.x, y: o.spot.y, r: holeRadius(m, a), owner: p, kind: k, entry: o });
+      });
+    }
+    return out;
   }
 
   // 구멍을 뚫어도 되는 자리인가: 판 안, 지금 놓인 돌과 다른 구멍에서 떨어져 있어야 한다
@@ -374,29 +428,36 @@
       if (!st.alive) continue;
       if (Math.hypot(st.x - x, st.y - y) < hr + st.r + 4) return false;
     }
-    var hs = holesOf(m) || [];
-    for (var j = 0; j < hs.length; j++) if (Math.hypot(hs[j].x - x, hs[j].y - y) < hs[j].r + hr) return false;
+    var hs = spotItems(m) || [];
+    for (var j = 0; j < hs.length; j++) if (Math.hypot(hs[j].x - x, hs[j].y - y) < hs[j].r + hr + 4) return false;
     return true;
   }
 
   // 판에 뚫린 구멍들. 없으면 null
   function holesOf(m) {
-    var out = null;
+    return spotItems(m, 'hole');
+  }
+
+  // 뒷바람: 흑이 가지면 위쪽(-y)으로, 백이 가지면 아래쪽(+y)으로. 둘 다면 0
+  function windOf(m) {
+    var dir = 0, acc = 0;
     for (var p = 0; p < 2; p++) {
       m.owned[p].forEach(function (o) {
-        if (!o.spot) return;
-        if (!out) out = [];
-        out.push({ x: o.spot.x, y: o.spot.y, r: holeRadius(m, BY_ID[o.id]), owner: p });
+        var a = BY_ID[o.id];
+        if (!a || !a.board || !a.board.wind) return;
+        dir += p === 0 ? -1 : 1;
+        acc = a.board.wind;
       });
     }
-    return out;
+    return dir ? { dir: dir > 0 ? 1 : -1, acc: acc } : null;
   }
 
   function advancePick(m) {
     var mid = !!m.pick.mid;
     while (m.pick.queue.length) {
       var next = m.pick.queue.shift();
-      var offer = drawOffer(m, next, []);
+      if (mid) m.pick.grade = rand(m) < SILVER_RATE ? 'silver' : 'gold'; // 판 중간 고르기는 사람마다 새로 굴린다
+      var offer = drawOffer(m, next, [], m.pick.grade);
       if (!offer.length) continue;
       m.pick.player = next;
       m.pick.offer = offer;
@@ -436,6 +497,8 @@
         if (L < 1e-9 || k <= 0) return fail('방향이나 세기가 없다');
         k = Math.min(k, 1);
         var speed = k * C.V_MAX * m.settings.power * s.flick;
+        var mass0 = s.mass;
+        if (s.mass > 1) speed = speed / Math.sqrt(s.mass); // 무거운 돌은 같은 당김에 느리게 나간다(만근추 2배면 약 0.71배)
         s.vx = (dx / L) * speed;
         s.vy = (dy / L) * speed;
         m.shot = { player: p, stoneId: s.id, strength: k, t: 0, contacted: false, oppFell: 0, ownFell: 0, forced: false };
@@ -445,6 +508,12 @@
         if (anyHook(m, 'beforeShot')) {
           runHook(m, 0, 'beforeShot', null, false);
           runHook(m, 1, 'beforeShot', null, false);
+          if (s.mass !== mass0) {
+            // 배수진처럼 치기 직전에 무거워졌으면 그만큼 느리게
+            var f = Math.sqrt(Math.max(1, mass0)) / Math.sqrt(Math.max(1, s.mass));
+            s.vx *= f;
+            s.vy *= f;
+          }
         }
         emit(m, { type: 'shoot', player: p, stoneId: s.id, strength: k });
         return { ok: true };
@@ -501,6 +570,11 @@
         var loser = 1 - m.lastRound.winner;
         m.round++;
         m.starter = loser;
+        if (carryOf(m) === 'round') {
+          // 증강은 판마다 새로 모은다: 가진 것과 판에 놓은 것을 비운다(점수는 그대로)
+          m.owned = [[], []];
+          m.toggles = [{}, {}];
+        }
         beginRound(m, m.settings.pickMode === 'both' ? true : loser);
         return { ok: true };
       }
@@ -607,8 +681,9 @@
     return results;
   }
 
-  function explode(m, cx, cy) {
-    var R = C.BLAST_R * m.settings.stoneRadius;
+  function explode(m, cx, cy, Rgiven, speedGiven) {
+    var R = Rgiven || C.BLAST_R * m.settings.stoneRadius;
+    var BS = speedGiven || C.BLAST_SPEED;
     m.stones.forEach(function (s) {
       if (!s.alive) return;
       var dx = s.x - cx;
@@ -624,7 +699,7 @@
         nx = dx / d; ny = dy / d;
       }
       var q = d / R;
-      var dv = (C.BLAST_SPEED * (1 - q * q)) / s.mass;
+      var dv = (BS * (1 - q * q)) / s.mass;
       s.vx += nx * dv;
       s.vy += ny * dv;
       capSpeed(s);
@@ -712,8 +787,10 @@
     var decel = C.DECEL / m.settings.slide;
     var e = m.settings.bounce;
     var i, j, s;
-    var ice = iceOf(m); // 시험 증강. 없으면 null 이라 아래 계산이 0fc7e97 판과 같다
+    var ice = iceOf(m); // 얼음판. 없으면 null
     var trialHit = anyHook(m, 'bounce') || anyHook(m, 'collide') || stones.some(function (st) { return st.bounceAdd !== undefined; });
+    var swamps = spotItems(m, 'swamp'); // 늪
+    var wind = windOf(m); // 뒷바람
 
     for (i = 0; i < stones.length; i++) {
       s = stones[i];
@@ -722,9 +799,20 @@
       if (sp > 0) {
         var dec = decel;
         if (ice && ((ice.top && s.y < H / 2) || (ice.bottom && s.y >= H / 2))) dec = decel * ice.factor;
+        if (swamps) {
+          for (var si = 0; si < swamps.length; si++) {
+            var sx = s.x - swamps[si].x, sy = s.y - swamps[si].y;
+            if (sx * sx + sy * sy < swamps[si].r * swamps[si].r) { dec = decel * BY_ID.swamp.value.friction; break; } // 늪이 얼음판보다 먼저
+          }
+        }
         var ns = sp - dec * DT - C.DAMP * sp * DT;
         if (ns <= 0) { s.vx = 0; s.vy = 0; }
-        else { s.vx *= ns / sp; s.vy *= ns / sp; }
+        else {
+          s.vx *= ns / sp;
+          s.vy *= ns / sp;
+          // 뒷바람은 구르는 돌만 민다. 그 자리 마찰의 80%를 넘지 않아 돌이 언젠가 선다
+          if (wind) s.vy += wind.dir * Math.min(wind.acc, 0.8 * dec) * DT;
+        }
       }
       s.x += s.vx * DT;
       s.y += s.vy * DT;
@@ -778,7 +866,52 @@
       }
     }
 
-    var holes = holesOf(m); // 시험 증강 구멍. 없으면 null
+    // 튕김 기둥: 안 움직이는 둥근 기둥. 닿은 돌은 들어온 것보다 세게 튕겨 나간다
+    var pillars = spotItems(m, 'pillar');
+    if (pillars) {
+      for (i = 0; i < stones.length; i++) {
+        s = stones[i];
+        if (!s.alive) continue;
+        for (var pi = 0; pi < pillars.length; pi++) {
+          var pl = pillars[pi];
+          var qx = s.x - pl.x, qy = s.y - pl.y;
+          var qd = Math.sqrt(qx * qx + qy * qy);
+          var qmin = s.r + pl.r;
+          if (qd >= qmin) continue;
+          var qnx = qd > 1e-9 ? qx / qd : 0, qny = qd > 1e-9 ? qy / qd : -1;
+          s.x = pl.x + qnx * qmin;
+          s.y = pl.y + qny * qmin;
+          var vn = s.vx * qnx + s.vy * qny;
+          if (vn < 0) {
+            var kick = 1 + BY_ID.pillar.value.bounce;
+            s.vx -= kick * vn * qnx;
+            s.vy -= kick * vn * qny;
+            capSpeed(s);
+            if (-vn > 30) emit(m, { type: 'pillar', x: pl.x + qnx * pl.r, y: pl.y + qny * pl.r, power: Math.min(1, -vn / C.V_MAX) });
+          }
+        }
+      }
+    }
+
+    // 지뢰: 누구 돌이든 닿으면 터져 둘레를 밀어내고 사라진다
+    var mines = spotItems(m, 'mine');
+    if (mines) {
+      for (var mi = 0; mi < mines.length; mi++) {
+        var mn = mines[mi];
+        var hitMine = stones.some(function (st) {
+          if (!st.alive) return false;
+          var ex = st.x - mn.x, ey = st.y - mn.y, er = st.r + mn.r;
+          return ex * ex + ey * ey < er * er;
+        });
+        if (!hitMine) continue;
+        mn.entry.used = true;
+        var mv = BY_ID.mine.value;
+        explode(m, mn.x, mn.y, mv.blastR * m.settings.stoneRadius, mv.blastSpeed);
+        emit(m, { type: 'mine', x: mn.x, y: mn.y, r: mv.blastR * m.settings.stoneRadius, player: mn.owner });
+      }
+    }
+
+    var holes = holesOf(m); // 구멍. 없으면 null
     for (i = 0; i < stones.length; i++) {
       s = stones[i];
       if (!s.alive) continue;
@@ -925,6 +1058,9 @@
       return;
     }
 
+    // 킬하면 고른다: 내 차례에 상대 돌을 실제로 떨어뜨린 샷(낙하산으로 돌아온 돌은 안 센다)
+    if (m.killPicks && shot.oppFell > 0) m.killPicks[shot.player]++;
+
     // 4. 연타 같은 afterShot
     var extra = runHook(m, shot.player, 'afterShot', null, true).some(function (r) { return r && r.extraShot; });
     m.shot = null;
@@ -946,7 +1082,7 @@
   function createSandbox(settings, seed) {
     var m = baseMatch(settings, seed, 'sandbox');
     m.sandboxOn = {};
-    AUGMENTS.forEach(function (a) { m.sandboxOn[a.id] = false; });
+    AUGMENTS.forEach(function (a) { if (!a.excluded) m.sandboxOn[a.id] = false; });
     sandboxReset(m);
     return m;
   }
@@ -960,14 +1096,14 @@
   }
 
   function sandboxSet(m, id, on) {
-    if (m.mode !== 'sandbox' || !BY_ID[id]) return false;
+    if (m.mode !== 'sandbox' || !BY_ID[id] || BY_ID[id].excluded) return false;
     if (m.phase === 'moving') return false;
     m.sandboxOn[id] = !!on;
     m.owned[0] = [];
     m.toggles[0] = {};
     var used = {};
     AUGMENTS.forEach(function (a) {
-      if (!m.sandboxOn[a.id]) return;
+      if (!m.sandboxOn[a.id] || a.excluded) return;
       var slot;
       var spot;
       if (a.target === 'stone') {
@@ -1074,7 +1210,7 @@
 
   return {
     // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
-    BUILD: '2026-12-08b',
+    BUILD: '2026-12-08c',
     W: W,
     H: H,
     DT: DT,
@@ -1099,6 +1235,10 @@
     grantAugment: grantAugment,
     spotOk: spotOk,
     holesOf: holesOf,
+    spotItems: spotItems,
+    windOf: windOf,
+    wobbleAngle: wobbleAngle,
+    WOBBLES: WOBBLES,
     tick: tick,
     runUntilStop: runUntilStop,
     aliveCount: aliveCount,

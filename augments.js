@@ -3,7 +3,11 @@
  *
  * 덩어리에 쓰는 칸
  *   id, no(augments.md 번호), name, desc(긴 효과 글), short(고르는 카드에 쓰는 두세 줄 글),
- *   grade    'silver' 은 / 'gold' 금 / 'prism' 무지개(augments.md 등급, 임시). 색으로만 보인다. 나오는 비율에는 안 쓴다
+ *   grade    'silver' 은 / 'gold' 금(12/8 오후부터 무지개 없음). 고르기가 열릴 때 등급을 굴려 세 장이 같은 등급으로 나온다
+ *   axis     축: 'survive' 생존 / 'attack' 공격 / 'board' 판 / 'gamble' 도박
+ *   excluded true 면 묶음에서 뺀 것(선택지와 시험판에 안 나온다. 코드는 남긴다)
+ *   spotKind 판의 자리에 거는 것의 종류: hole 구멍 / mine 지뢰 / pillar 튕김 기둥 / swamp 늪
+ *   aim      화면의 겨냥에 거는 값. wobble(흔들림 폭 배수)
  *   target   'stone' 이면 고른 사람이 자기 돌 하나에 붙인다. 'player' 면 사람에게 붙는다.
  *            'spot' 이면 판의 자리 하나에 건다(고르는 자료에 spot: { x, y }, 경기 끝까지 남는다)
  *   color    화면에서 이 증강을 나타내는 색
@@ -46,13 +50,14 @@
     {
       id: 'heavy',
       no: 1,
-      name: '차돌',
-      desc: '내 돌 하나가 두 배 무거워진다. 맞아도 덜 밀리고, 치면 더 멀리 보낸다.',
-      short: '돌 하나가 두 배 무겁다. 덜 밀리고 세게 친다.', // 고르는 카드에 쓰는 짧은 글
+      name: '만근추',
+      desc: '내 돌 하나가 두 배 무거워진다. 맞아도 덜 밀리지만, 같은 힘에 느리게 나간다.',
+      short: '돌 하나가 두 배 무겁다. 덜 밀리고, 느리게 나간다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'silver',
+      axis: 'survive',
       target: 'stone',
       color: '#b5651d',
-      mark: '차',
+      mark: '만',
       stone: { mass: 2, flick: 1 }
     },
     {
@@ -62,6 +67,7 @@
       desc: '내 돌 하나가 절반으로 가벼워지고, 더 빠르게 쏠 수 있다(발사 속도 한도 1.6배). 맞으면 잘 날아간다.',
       short: '돌 하나가 절반 무게. 1.6배 빠르게 쏜다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'silver',
+      axis: 'attack',
       target: 'stone',
       color: '#2aa7c9',
       mark: '깃',
@@ -74,6 +80,7 @@
       desc: '상대 돌을 떨어뜨리면 한 번 더 친다. 한 차례에 한 번까지.',
       short: '상대 돌을 떨어뜨리면 한 번 더 친다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'gold',
+      axis: 'attack',
       target: 'player',
       color: '#7b4fd6',
       hooks: {
@@ -97,7 +104,9 @@
       name: '폭탄돌',
       desc: '판마다 한 번, 내가 튕긴 돌이 처음 부딪힌 자리에서 터져 둘레의 돌을 모두 밀어낸다. 내 돌도 밀린다.',
       short: '판마다 한 번, 처음 부딪힌 자리에서 터진다.', // 고르는 카드에 쓰는 짧은 글
-      grade: 'prism',
+      grade: 'gold',
+      axis: 'attack',
+      excluded: true, // 12/8 오너: 한 번에 여럿·크기·무지개는 뺀다. 선택지와 시험판에 안 나온다
       target: 'player',
       color: '#e0422f',
       toggle: { label: '폭탄', default: true },
@@ -120,6 +129,7 @@
       desc: '판마다 한 번, 내 돌이 처음 떨어질 때 떨어진 쪽 가장자리에 다시 놓인다.',
       short: '판마다 한 번, 떨어진 내 돌이 가장자리로 돌아온다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'gold',
+      axis: 'survive',
       target: 'player',
       color: '#2e9e5b',
       hooks: {
@@ -143,7 +153,8 @@
       name: '찰떡',
       desc: '내 돌이 상대 돌을 치면 그 자리에 멈추고 힘을 전부 넘긴다.',
       short: '상대 돌을 치면 내 돌은 서고 힘을 다 넘긴다.', // 고르는 카드에 쓰는 짧은 글
-      grade: 'silver',
+      grade: 'gold',
+      axis: 'attack',
       trial: true,
       target: 'player',
       color: '#c2185b',
@@ -178,6 +189,7 @@
       desc: '처음 맞힌 돌을 밀고도 속도가 거의 줄지 않는다.',
       short: '처음 맞힌 돌을 밀고도 거의 그대로 간다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'gold',
+      axis: 'attack',
       trial: true,
       target: 'player',
       color: '#00897b',
@@ -202,6 +214,7 @@
       desc: '내 돌 하나가 부딪히면 세게 튕겨 나온다.',
       short: '돌 하나가 부딪히면 세게 튕겨 나온다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'silver',
+      axis: 'gamble',
       trial: true,
       target: 'stone',
       color: '#f57c00',
@@ -215,6 +228,8 @@
       desc: '내 돌 하나가 1.5배 커진다. 표적도 커진다.',
       short: '돌 하나가 1.5배 커진다. 표적도 커진다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'gold',
+      axis: 'attack',
+      excluded: true, // 12/8 오너: 한 번에 여럿·크기·무지개는 뺀다. 선택지와 시험판에 안 나온다
       trial: true,
       target: 'stone',
       color: '#8e24aa',
@@ -225,15 +240,16 @@
       id: 'lastStand',
       no: 20,
       name: '배수진',
-      desc: '내 돌이 둘 이하로 남으면 남은 돌이 모두 차돌이 된다.',
-      short: '내 돌이 둘 이하면 모두 차돌이 된다.', // 고르는 카드에 쓰는 짧은 글
-      grade: 'gold',
+      desc: '내 돌이 둘 이하로 남으면 남은 돌이 모두 만근추처럼 두 배 무거워진다.',
+      short: '내 돌이 둘 이하면 모두 두 배 무겁다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'silver',
+      axis: 'survive',
       trial: true,
       target: 'player',
       color: '#6d4c41',
       value: { at: 2, mass: 2 },
       hooks: {
-        // 누가 치든 돌이 나가기 직전에 본다. 내 돌이 2개 이하면 무게 2배(차돌과 같은 무게). 이미 차돌이면 그대로
+        // 누가 치든 돌이 나가기 직전에 본다. 내 돌이 2개 이하면 무게 2배(만근추와 같은 무게). 이미 만근추면 그대로
         beforeShot: function (ctx) {
           var v = ctx.aug.value;
           if (ctx.alive() > v.at) return;
@@ -252,7 +268,9 @@
       name: '마지막 한 알',
       desc: '내 돌이 하나 남으면 한 차례에 두 번 친다.',
       short: '내 돌이 하나 남으면 한 차례에 두 번 친다.', // 고르는 카드에 쓰는 짧은 글
-      grade: 'prism',
+      grade: 'gold',
+      axis: 'attack',
+      excluded: true, // 12/8 오너: 한 번에 여럿·크기·무지개는 뺀다. 선택지와 시험판에 안 나온다
       trial: true,
       target: 'player',
       color: '#d4a017',
@@ -278,6 +296,7 @@
       desc: '내 돌에 맞은 상대 돌이 다른 돌을 칠 때 힘이 줄지 않는다.',
       short: '맞은 상대 돌이 다른 돌을 칠 때 힘이 안 준다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'gold',
+      axis: 'attack',
       trial: true,
       target: 'player',
       color: '#3949ab',
@@ -309,6 +328,7 @@
       desc: '상대 쪽 절반이 미끄러워진다.',
       short: '상대 쪽 절반이 미끄러워진다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'silver',
+      axis: 'board',
       trial: true,
       target: 'player',
       color: '#4fc3f7',
@@ -320,9 +340,11 @@
       name: '구멍',
       desc: '내가 고른 자리에 구멍 하나를 뚫는다. 누구 돌이든 빠지면 떨어진 것이다.',
       short: '고른 자리에 구멍. 누구 돌이든 빠지면 탈락.', // 고르는 카드에 쓰는 짧은 글
-      grade: 'prism',
+      grade: 'gold',
+      axis: 'board',
       trial: true,
-      target: 'spot', // 고른 뒤 판에서 자리를 누른다. 경기 끝까지 남는다
+      target: 'spot', // 고른 뒤 판에서 자리를 누른다
+      spotKind: 'hole',
       color: '#5d4037',
       mark: '구',
       value: { r: 1.1 } // 구멍 반지름은 돌 반지름의 1.1배. 돌 가운데가 구멍 안에 들어가면 떨어진다
@@ -333,7 +355,9 @@
       name: '분신',
       desc: '판마다 한 번, 튕긴 돌이 둘로 갈라져 나란히 나간다. 갈라진 하나는 차례가 끝나면 사라진다.',
       short: '판마다 한 번, 튕긴 돌이 둘로 갈라져 나간다.', // 고르는 카드에 쓰는 짧은 글
-      grade: 'prism',
+      grade: 'gold',
+      axis: 'attack',
+      excluded: true, // 12/8 오너: 한 번에 여럿·크기·무지개는 뺀다. 선택지와 시험판에 안 나온다
       trial: true,
       target: 'player',
       color: '#7cb342',
@@ -353,6 +377,78 @@
           return ctx.roundMem.used ? '이번 판 씀' : '이번 판 1번';
         }
       }
+    },
+    // ---------- 12/8 실험판: 판을 바꾸는 증강과 침착 ----------
+    {
+      id: 'wind',
+      no: 30,
+      name: '뒷바람',
+      desc: '판 전체에 내 쪽에서 상대 쪽으로 바람이 분다. 구르는 돌은 누구 것이든 상대 쪽 가장자리로 계속 조금 밀린다. 둘 다 가지면 서로 지워진다.',
+      short: '구르는 돌이 모두 상대 쪽으로 조금씩 밀린다.',
+      grade: 'silver',
+      axis: 'board',
+      trial: true,
+      target: 'player',
+      color: '#26a69a',
+      board: { wind: 60 } // 구르는 돌에 더하는 가속(판 단위/초²). 그 자리 마찰의 80%를 넘지 않는다
+    },
+    {
+      id: 'mine',
+      no: 52,
+      name: '지뢰',
+      desc: '고른 자리에 지뢰를 놓는다. 둘 다에게 보인다. 누구 돌이든 닿으면 터져 둘레의 돌을 밀어내고 사라진다.',
+      short: '고른 자리에 지뢰. 닿으면 터져 둘레를 밀어낸다.',
+      grade: 'gold',
+      axis: 'board',
+      trial: true,
+      target: 'spot',
+      spotKind: 'mine',
+      color: '#d84315',
+      mark: '뢰',
+      value: { r: 0.7, blastR: 3.0, blastSpeed: 400 } // 지뢰 반지름(돌 반지름 배), 터지는 범위(돌 반지름 배, 폭탄돌 4.5보다 작게), 한가운데 세기
+    },
+    {
+      id: 'pillar',
+      no: 29,
+      name: '튕김 기둥',
+      desc: '고른 자리에 안 움직이는 기둥을 박는다. 닿은 돌은 들어온 것보다 세게 튕겨 나간다.',
+      short: '고른 자리에 기둥. 닿으면 더 세게 튕겨 나간다.',
+      grade: 'gold',
+      axis: 'board',
+      trial: true,
+      target: 'spot',
+      spotKind: 'pillar',
+      color: '#78909c',
+      mark: '기',
+      value: { r: 0.9, bounce: 1.3 } // 기둥 반지름(돌 반지름 배), 튕겨 나가는 빠르기(들어온 것의 1.3배)
+    },
+    {
+      id: 'swamp',
+      no: 51,
+      name: '늪',
+      desc: '고른 자리에 웅덩이를 놓는다. 그 위에서는 돌이 거의 미끄러지지 않아, 들어온 돌이 선다.',
+      short: '고른 자리에 늪. 들어온 돌이 선다.',
+      grade: 'gold',
+      axis: 'board',
+      trial: true,
+      target: 'spot',
+      spotKind: 'swamp',
+      color: '#6d8b3a',
+      mark: '늪',
+      value: { r: 1.7, friction: 8 } // 늪 반지름(돌 반지름 배), 그 위 마찰(보통의 8배)
+    },
+    {
+      id: 'calm',
+      no: 42,
+      name: '침착',
+      desc: '화살표가 덜 흔들린다.',
+      short: '당길 때 화살표가 절반만 흔들린다.',
+      grade: 'silver',
+      axis: 'attack',
+      trial: true,
+      target: 'player',
+      color: '#5c6bc0',
+      aim: { wobble: 0.5 } // 흔들림 폭 배수(화면이 쓴다)
     }
   ];
 

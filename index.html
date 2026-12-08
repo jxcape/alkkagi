@@ -266,6 +266,10 @@
   .set-row.col { flex-direction: column; align-items: stretch; gap: 6px; }
   .seg.wide { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
   .seg.wide button { padding: 6px 2px; font-size: 12.5px; min-height: 44px; }
+  .seg.wide.five { grid-template-columns: repeat(5, 1fr); }
+  .seg.wide.five button { font-size: 12px; }
+  .axis-tag { display: inline-block; font-size: 10px; font-weight: 800; line-height: 1.3; padding: 0 5px; margin-right: 4px; border-radius: 6px; background: var(--ac); color: #fff; }
+  .face.front .axis-tag { position: absolute; top: 10px; left: 6px; margin: 0; }
 
   /* 고르는 화면: 세로로 긴 카드 세 장 */
   .pcards { display: flex; gap: 8px; justify-content: center; width: 100%; }
@@ -339,10 +343,12 @@
         <h2>설정</h2>
         <div class="set-row"><label>돌 수</label><div class="stepper"><button data-step="-1">−</button><span class="val" id="v-stoneCount"></span><button data-step="1">+</button></div></div>
         <div class="set-row"><label for="s-stoneRadius">돌 크기</label><input type="range" id="s-stoneRadius"><span class="val" id="v-stoneRadius"></span></div>
-        <div class="set-row col"><label>증강 고르는 때</label><div class="seg wide" id="seg-when"><button data-when="every3">각자 3번마다</button><button data-when="every2">2번마다</button><button data-when="loss">돌 잃을 때</button><button data-when="start">판 시작만</button></div></div>
+        <div class="set-row col"><label>증강 고르는 때</label><div class="seg wide five" id="seg-when"><button data-when="kill">킬하면</button><button data-when="every3">3번마다</button><button data-when="every2">2번마다</button><button data-when="loss">돌 잃을 때</button><button data-when="start">판 시작만</button></div></div>
+        <div class="set-row"><label>증강 넘기기</label><div class="seg" id="seg-carry"><button data-carry="round">판마다 새로</button><button data-carry="match">경기 끝까지</button></div></div>
+        <div class="set-row col"><label>흔들림(당길 때 화살표가 좌우로 흔들린다)</label><div class="seg wide" id="seg-wobble"><button data-wobble="none">없음</button><button data-wobble="low">약</button><button data-wobble="mid">중</button><button data-wobble="high">강</button></div></div>
         <div class="set-row"><label>판 시작 고르기</label><div class="seg" id="seg-pick"><button data-mode="both">둘 다 고른다</button><button data-mode="loser">진 사람만</button></div></div>
         <div class="set-row"><label>증강 묶음</label><div class="seg" id="seg-pool"><button data-pool="all">전부</button><button data-pool="sample">견본 다섯</button></div></div>
-        <p class="set-note">"각자 3번마다"는 판을 시작할 때, 그리고 둘이 3번씩 칠 때마다 둘 다 하나씩 더 고른다. "돌 잃을 때"는 판을 시작할 때와, 한 번 친 결과로 돌을 잃은 사람이 고른다. "판 시작 고르기"는 판을 시작할 때의 고르기에만 걸린다.</p>
+        <p class="set-note">"킬하면"은 판을 시작할 때 둘 다 고르고, 그 뒤로는 내 차례에 상대 돌을 떨어뜨릴 때마다 하나 고른다. "3번마다"는 둘이 3번씩 칠 때마다 둘 다, "돌 잃을 때"는 돌을 잃은 사람이 고른다. "판 시작 고르기"는 판을 시작할 때의 고르기에만 걸린다.</p>
         <p class="set-note">이 줄들은 새로 시작할 때부터 바뀐다. 방을 만들면 이 설정으로 경기를 한다.</p>
         <h3 class="set-h">손맛 (바로 바뀐다)</h3>
         <div class="set-row"><label for="s-power">힘</label><input type="range" id="s-power"><span class="val" id="v-power"></span></div>
