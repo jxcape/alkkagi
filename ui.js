@@ -28,7 +28,12 @@
   function loadSettings() {
     try {
       var raw = window.localStorage.getItem(STORE_KEY);
-      if (raw) return A.sanitizeSettings(JSON.parse(raw));
+      if (raw) {
+        var saved = JSON.parse(raw);
+        // 12/8 5판 전에 저장한 설정(판 크기 칸 없음)은 돌 수를 판 크기의 기본(넓게 7개)으로 새로 잡는다
+        if (saved && !saved.boardSize) delete saved.stoneCount;
+        return A.sanitizeSettings(saved);
+      }
     } catch (e) {
       storageOk = false;
     }
@@ -93,35 +98,54 @@
   }
 
   // ---------- 판 크기 ----------
+  var stageRect = { width: 390, height: 600 };
   function resize() {
     var rect = stage.getBoundingClientRect();
     var dpr = Math.min(window.devicePixelRatio || 1, 3);
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
-    // 12/8 4판: 판이 화면 폭을 다 쓴다(둘레 물만 남긴다). 컴퓨터에서는 높이에 맞추고 남는 자리는 풍경이 채운다
-    var scale = Math.min((rect.width - 2 * (MOAT + 3)) / A.W, (rect.height - 2 * BAR_SPACE) / A.H);
-    scale = Math.max(scale, 0.3);
-    L = {
-      w: rect.width,
-      h: rect.height,
-      dpr: dpr,
-      scale: scale,
-      ox: (rect.width - A.W * scale) / 2,
-      oy: (rect.height - A.H * scale) / 2
-    };
+    stageRect = { width: rect.width, height: rect.height, dpr: dpr };
+    relayout();
   }
 
-  // 화면 좌표 <-> 판 좌표. 백 쪽 화면은 반 바퀴 돌아 있다
+  // 판을 화면에 놓는다(프레임마다 부른다. 판 크기는 경기마다, 방향은 화면 모양과 설정 "판 방향"으로 정한다)
+  // 12/8 5판: 가로가 긴 화면에서는 판을 눕혀 긴 쪽이 화면 가로를 따라가게 그린다. 내 편이 왼쪽, 상대가 오른쪽.
+  // 규칙 계산의 판은 하나이고 보이는 쪽에서만 돌린다(ang: 판 좌표를 화면으로 돌리는 각, 시계 방향)
+  var SIDE = 124; // 눕힌 화면의 양옆 띠(사람 띠, 타이밍 막대) 너비
+  function relayout() {
+    var w = stageRect.width, h = stageRect.height;
+    var D = ui.m ? A.dims(ui.m) : { w: A.W, h: A.H };
+    var land = !!ui.m && settings.orient !== 'portrait' && w > h * 1.1;
+    var ang = (land ? Math.PI / 2 : 0) + (ui.flip ? Math.PI : 0);
+    var scale = land
+      ? Math.min((w - 2 * SIDE) / D.h, (h - 2 * (MOAT + 8)) / D.w)
+      : Math.min((w - 2 * (MOAT + 3)) / D.w, (h - 2 * BAR_SPACE) / D.h);
+    scale = Math.max(scale, 0.25);
+    var sw = (land ? D.h : D.w) * scale, sh = (land ? D.w : D.h) * scale;
+    L = {
+      w: w, h: h, dpr: stageRect.dpr || 1, scale: scale, ang: ang, land: land,
+      bw: D.w, bh: D.h, // 판 좌표의 크기
+      cx: w / 2, cy: h / 2, // 화면에서 판 가운데
+      sw: sw, sh: sh, bx: (w - sw) / 2, by: (h - sh) / 2 // 화면에서 판이 차지하는 직사각형
+    };
+    if (stage.classList.contains('land') !== land) stage.classList.toggle('land', land);
+  }
+  // 화면 위쪽이 판 좌표에서 가리키는 방향(글자를 판 위에 띄울 때 쓴다)
+  function upW() { return { x: -Math.sin(L.ang), y: -Math.cos(L.ang) }; }
+
+  // 화면 좌표 <-> 판 좌표(판 가운데를 기준으로 L.ang 만큼 돌린다)
   function toWorld(cx, cy) {
     var r = canvas.getBoundingClientRect();
-    var x = (cx - r.left - L.ox) / L.scale;
-    var y = (cy - r.top - L.oy) / L.scale;
-    return ui.flip ? { x: A.W - x, y: A.H - y } : { x: x, y: y };
+    var px = (cx - r.left - L.cx) / L.scale;
+    var py = (cy - r.top - L.cy) / L.scale;
+    var c = Math.cos(L.ang), sn = Math.sin(L.ang);
+    return { x: px * c + py * sn + L.bw / 2, y: -px * sn + py * c + L.bh / 2 };
   }
   function toClient(x, y) {
     var r = canvas.getBoundingClientRect();
-    if (ui.flip) { x = A.W - x; y = A.H - y; }
-    return { x: r.left + L.ox + x * L.scale, y: r.top + L.oy + y * L.scale };
+    var dx = x - L.bw / 2, dy = y - L.bh / 2;
+    var c = Math.cos(L.ang), sn = Math.sin(L.ang);
+    return { x: r.left + L.cx + (dx * c - dy * sn) * L.scale, y: r.top + L.cy + (dx * sn + dy * c) * L.scale };
   }
   function hitRadiusWorld(s) {
     return Math.max(s.r * L.scale + 6, MIN_HIT_PX) / L.scale;
@@ -251,7 +275,7 @@
     var pos = A.barPos((now - h.t0) / 1000, a.spec.period, h.from);
     var j = A.judgeBar(pos, a.spec, Math.random);
     // 화면에서 표시가 벗어난 쪽(왼쪽/오른쪽)으로 휜다. 화면 아래로 가는 샷(한 기기에서 백)은 시계·반시계가 거꾸로다
-    var screenDy = ui.flip ? -a.dy : a.dy;
+    var screenDy = a.dx * Math.sin(L.ang) + a.dy * Math.cos(L.ang);
     var dir = A.turnDir(a.dx, a.dy, screenDy > 0 ? -j.deg : j.deg);
     var st = m.stones[a.stoneId];
     var r = submit({ type: 'flick', player: m.turn, stone: a.idx, dx: dir.dx, dy: dir.dy, strength: a.k });
@@ -435,7 +459,17 @@
             ui.shake = { start: performance.now(), dur: 260, amp: 2 + 8 * (e.power - 0.55) / 0.45 };
             ui.lastBigHit = { power: e.power, at: performance.now() };
           }
-          SOUND.play('hit', e.power);
+          if (e.heavy) {
+            // 무거운 돌(만근추, 배수진)을 맞혔다: 묵직한 소리, 흙먼지, "쿵!", 더 큰 흔들림
+            effect('thud', { x: e.hx, y: e.hy, r: 34, dur: 520 });
+            burstParticles('splash', e.hx, e.hy, 14, 90 + 120 * e.power, ['#8d6e63', '#a1887f', '#d7ccc8'], 620);
+            effect('name', { x: e.hx, y: e.hy, text: '쿵!', color: '#ffcc80', dur: 700 });
+            ui.shake = { start: performance.now(), dur: 320, amp: 4 + 8 * e.power };
+            ui.lastHeavyHit = { power: e.power, at: performance.now() };
+            SOUND.play('thud', e.power);
+          } else {
+            SOUND.play('hit', e.power);
+          }
           break;
         case 'blast':
           effect('blast', { x: e.x, y: e.y, r: e.r, dur: 520 });
@@ -535,7 +569,7 @@
     for (var p = 0; p < 2; p++) {
       var icy = m.owned[p].some(function (o) { var a = A.BY_ID[o.id]; return a && a.board && a.board.ice; });
       if (!icy) continue;
-      LOOK.drawSlick(g, A.W, p === 0 ? 0 : A.H / 2, A.H / 2, 1 / L.scale);
+      LOOK.drawSlick(g, L.bw, p === 0 ? 0 : L.bh / 2, L.bh / 2, 1 / L.scale);
     }
   }
 
@@ -558,9 +592,9 @@
       g.lineWidth = 2 * u;
       var phase = (now / 1000) * 60 * wind.dir;
       for (var col = 0; col < 7; col++) {
-        var x = (A.W * (col + 0.5)) / 7;
+        var x = (L.bw * (col + 0.5)) / 7;
         for (var row = -1; row < 6; row++) {
-          var y0 = ((row * 80 + phase + col * 37) % (A.H + 80) + A.H + 80) % (A.H + 80) - 40;
+          var y0 = ((row * 80 + phase + col * 37) % (L.bh + 80) + L.bh + 80) % (L.bh + 80) - 40;
           g.beginPath();
           g.moveTo(x, y0);
           g.lineTo(x, y0 + wind.dir * 22);
@@ -586,7 +620,7 @@
     g.save();
     g.globalAlpha = (alpha === undefined ? 1 : alpha) * (st.clone ? 0.6 : 1); // 분신은 옅게
     g.translate(st.x, st.y);
-    if (ui.flip) g.rotate(Math.PI); // 돌의 그림자, 빛, 글자는 화면 방향 그대로
+    if (L.ang) g.rotate(-L.ang); // 돌의 그림자, 빛, 글자는 화면 방향 그대로
     g.fillStyle = 'rgba(20, 50, 80, 0.38)';
     g.beginPath();
     g.arc(2, 3.5, r, 0, Math.PI * 2);
@@ -621,15 +655,33 @@
       g.stroke();
       g.setLineDash([]);
     }
-    if (!st.aug && st.mass >= 2 && r > 6) {
-      // 배수진(시험 증강)으로 무거워진 돌
+    if (st.mass >= 3 && r > 6) {
+      // 무거운 돌(만근추 12배, 배수진 4배): 두꺼운 쇠띠와 못 네 개로 그림만 봐도 무거워 보이게
+      g.strokeStyle = '#3e2723';
+      g.lineWidth = Math.max(4, r * 0.26);
+      g.beginPath();
+      g.arc(0, 0, Math.max(0.5, r - g.lineWidth / 2), 0, Math.PI * 2);
+      g.stroke();
+      g.strokeStyle = 'rgba(255, 224, 178, 0.55)';
+      g.lineWidth = Math.max(1, r * 0.05);
+      g.beginPath();
+      g.arc(0, 0, Math.max(0.5, r - Math.max(4, r * 0.26)), 0, Math.PI * 2);
+      g.stroke();
+      g.fillStyle = '#ffcc80';
+      for (var bolt = 0; bolt < 4; bolt++) {
+        var ba = Math.PI / 4 + (bolt * Math.PI) / 2;
+        g.beginPath();
+        g.arc(Math.cos(ba) * r * 0.87, Math.sin(ba) * r * 0.87, Math.max(1.2, r * 0.07), 0, Math.PI * 2);
+        g.fill();
+      }
+    } else if (!st.aug && st.mass >= 2 && r > 6) {
       g.strokeStyle = '#b5651d';
       g.lineWidth = Math.max(2.5, r * 0.12);
       g.beginPath();
       g.arc(0, 0, Math.max(0.5, r - g.lineWidth / 2 + 0.5), 0, Math.PI * 2);
       g.stroke();
     }
-    if (st.aug && A.BY_ID[st.aug] && r > 6) {
+    if (st.aug && A.BY_ID[st.aug] && r > 6 && st.mass < 3) {
       var a = A.BY_ID[st.aug];
       g.strokeStyle = a.color;
       g.lineWidth = Math.max(3.5, r * 0.18);
@@ -669,7 +721,7 @@
     d.ang = aim.ang; // 자동 조작 확인용(지금 흔들린 각도)
     var s = aim.s;
     var u = 1 / L.scale;
-    var up = ui.flip ? 1 : -1; // 화면 위쪽
+    var U = upW(); // 화면 위쪽
     g.save();
     g.setLineDash([6 * u, 5 * u]);
     g.strokeStyle = aim.cancel ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.85)';
@@ -682,12 +734,12 @@
     ring(d.fx, d.fy, 9 * u, aim.cancel ? 'rgba(255,255,255,0.4)' : '#fff', 2 * u);
     if (aim.cancel) {
       ring(s.x, s.y, s.r + 4, 'rgba(255,255,255,0.6)', 2 * u, [4 * u, 4 * u]);
-      label(d.armed ? '놓으면 취소' : '뒤로 당기세요', s.x, s.y + up * (s.r + 16 * u), '#fff');
+      label(d.armed ? '놓으면 취소' : '뒤로 당기세요', s.x + U.x * (s.r + 16 * u), s.y + U.y * (s.r + 16 * u), '#fff');
       g.restore();
       return;
     }
     var color = drawArrow(s, aim.dx, aim.dy, aim.k, now);
-    label(Math.round(aim.k * 100) + '%', d.fx, d.fy + up * 24 * u, color);
+    label(Math.round(aim.k * 100) + '%', d.fx + U.x * 24 * u, d.fy + U.y * 24 * u, color);
     g.restore();
   }
 
@@ -741,7 +793,7 @@
     var u = 1 / L.scale;
     g.save();
     g.translate(x, y);
-    if (ui.flip) g.rotate(Math.PI);
+    if (L.ang) g.rotate(-L.ang);
     g.font = '800 ' + 15 * u + 'px -apple-system, "Apple SD Gothic Neo", sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -768,8 +820,8 @@
         g.strokeStyle = '#ff4d3a';
         g.lineWidth = 4 * u;
         var k = 9 * u;
-        var cx = Math.min(Math.max(f.x, 4 * u), A.W - 4 * u);
-        var cy = Math.min(Math.max(f.y, 4 * u), A.H - 4 * u);
+        var cx = Math.min(Math.max(f.x, 4 * u), L.bw - 4 * u);
+        var cy = Math.min(Math.max(f.y, 4 * u), L.bh - 4 * u);
         g.beginPath();
         g.moveTo(cx - k, cy - k);
         g.lineTo(cx + k, cy + k);
@@ -801,7 +853,9 @@
         f.parts.forEach(function (pt) {
           var grav = f.kind === 'sparks' ? 0 : 160;
           var px = f.x + pt.vx * sec2;
-          var py = f.y + pt.vy * sec2 + (ui.flip ? -1 : 1) * 0.5 * grav * sec2 * sec2;
+          var GU = upW(); // 떨어지는 쪽은 화면 아래
+          px -= GU.x * 0.5 * grav * sec2 * sec2;
+          var py = f.y + pt.vy * sec2 - GU.y * 0.5 * grav * sec2 * sec2;
           g.fillStyle = pt.c;
           if (f.kind === 'confetti') {
             g.save();
@@ -823,6 +877,9 @@
           }
         });
         g.restore();
+      } else if (f.kind === 'thud') {
+        ring(f.x, f.y, f.r * (0.8 + 1.4 * t), 'rgba(93, 64, 55,' + (0.9 * (1 - t)) + ')', 6 * u * (1 - t) + 1 * u);
+        ring(f.x, f.y, f.r * (0.6 + 0.9 * t), 'rgba(255, 204, 128,' + (0.7 * (1 - t)) + ')', 3 * u);
       } else if (f.kind === 'ripple') {
         ring(f.x, f.y, f.r * (0.6 + 1.6 * t), 'rgba(200, 235, 255,' + (0.9 * (1 - t)) + ')', 3 * u);
         ring(f.x, f.y, f.r * (0.3 + 1.1 * t), 'rgba(200, 235, 255,' + (0.6 * (1 - t)) + ')', 2 * u);
@@ -860,7 +917,8 @@
       } else if (f.kind === 'name') {
         g.save();
         g.globalAlpha = t < 0.7 ? 1 : (1 - t) / 0.3;
-        label(f.text, f.x, f.y + (ui.flip ? 1 : -1) * (30 + 18 * t) * u, f.color);
+        var NU = upW();
+        label(f.text, f.x + NU.x * (30 + 18 * t) * u, f.y + NU.y * (30 + 18 * t) * u, f.color);
         g.restore();
       } else if (f.kind === 'saved') {
         ring(f.x, f.y, 22 + 18 * t, 'rgba(46,158,91,' + (1 - t) + ')', 5 * u);
@@ -891,21 +949,19 @@
     g.translate(sx, sy);
     g.fillStyle = '#c3d6e6';
     g.fillRect(-20, -20, L.w + 40, L.h + 40);
-    LOOK.drawScenery(g, L.w, L.h, L.dpr, { x: L.ox, y: L.oy, w: A.W * L.scale, h: A.H * L.scale, moat: MOAT });
+    LOOK.drawScenery(g, L.w, L.h, L.dpr, { x: L.bx, y: L.by, w: L.sw, h: L.sh, moat: MOAT });
     g.save();
-    g.translate(L.ox, L.oy);
+    g.translate(L.cx, L.cy);
+    g.rotate(L.ang);
     g.scale(L.scale, L.scale);
-    if (ui.flip) {
-      g.translate(A.W, A.H);
-      g.rotate(Math.PI);
-    }
+    g.translate(-L.bw / 2, -L.bh / 2);
     var u = 1 / L.scale;
-    LOOK.drawIceBoard(g, A.W, A.H, u);
-    if (m.thinLevel) LOOK.drawThinIce(g, A.W, A.H, m.thinLevel, u, now);
+    LOOK.drawIceBoard(g, L.bw, L.bh, u);
+    if (m.thinLevel) LOOK.drawThinIce(g, L.bw, L.bh, m.thinLevel, u, now);
     drawIce(m);
     drawHoles(m);
     drawBoardItems(m, now);
-    (m.gifts || []).forEach(function (gf) { LOOK.drawGift(g, gf, A.giftRadius(m), u, now, ui.flip); });
+    (m.gifts || []).forEach(function (gf) { LOOK.drawGift(g, gf, A.giftRadius(m), u, now, L.ang); });
     var pulse = 0.5 + 0.5 * Math.sin(now / 260);
     // 차례인 사람 돌에 금색 테
     if (m.phase === 'aim' && !ui.drag) {
@@ -921,7 +977,27 @@
         if (s.alive && s.owner === m.pick.player && free.indexOf(s.idx) >= 0) ring(s.x, s.y, s.r + 6, col, 3.5 * u, [6 * u, 4 * u]);
       });
     }
+    // 빠르게 움직이는 돌 뒤에 잔상(튕겨 나오는 것이 보이게)
+    m.stones.forEach(function (s) {
+      if (!s.alive) return;
+      var sp = Math.hypot(s.vx, s.vy);
+      if (sp < 120) return;
+      g.save();
+      g.strokeStyle = s.owner === 0 ? 'rgba(30, 30, 40, 0.28)' : 'rgba(255, 255, 255, 0.55)';
+      g.lineCap = 'round';
+      g.lineWidth = s.r * 1.6;
+      g.beginPath();
+      g.moveTo(s.x, s.y);
+      g.lineTo(s.x - s.vx * 0.07, s.y - s.vy * 0.07);
+      g.stroke();
+      g.restore();
+    });
     m.stones.forEach(function (s) { if (s.alive) drawStone(s); });
+    // 무거운 돌의 증강 글자(만)는 쇠띠 안쪽에
+    m.stones.forEach(function (s) {
+      if (!s.alive || s.mass < 3 || !s.aug || !A.BY_ID[s.aug] || !A.BY_ID[s.aug].mark) return;
+      label(A.BY_ID[s.aug].mark, s.x, s.y, '#ffcc80');
+    });
     drawEffects(now);
     if (ui.drag && m.phase === 'aim') drawAim(now);
     else if (ui.aim && m.phase === 'aim') drawLocked(now);
@@ -935,11 +1011,11 @@
   // 살얼음 단계와 이 판에 친 횟수(판 왼쪽 위 귀퉁이, 화면 좌표)
   function drawThinBadge(m) {
     if (!m.thinLevel) return;
-    var text = '살얼음 ' + m.thinLevel + '단계 · ' + m.roundShots + '/' + A.THIN.limit;
+    var text = '살얼음 ' + m.thinLevel + '단계 · ' + m.roundShots + '/' + A.thinLimitOf(m);
     g.save();
     g.font = '800 13px -apple-system, "Apple SD Gothic Neo", sans-serif';
     var w = g.measureText(text).width + 18;
-    var x = L.ox + 8, y = L.oy + 8;
+    var x = L.bx + 8, y = L.by + 8;
     g.fillStyle = 'rgba(10, 40, 70, 0.82)';
     g.beginPath();
     g.moveTo(x + 11, y);
@@ -962,8 +1038,8 @@
   function drawBigs(now) {
     ui.bigs = ui.bigs.filter(function (b) { return now - b.start < b.dur; });
     if (!ui.bigs.length) return;
-    var cx = L.ox + (A.W * L.scale) / 2;
-    var cy = L.oy + A.H * L.scale * 0.3;
+    var cx = L.bx + L.sw / 2;
+    var cy = L.by + L.sh * 0.3;
     ui.bigs.forEach(function (b, i) {
       var t = (now - b.start) / b.dur;
       var pop = t < 0.15 ? 0.6 + (t / 0.15) * 0.55 : t < 0.25 ? 1.15 - ((t - 0.15) / 0.1) * 0.15 : 1;
@@ -1223,14 +1299,14 @@
           '<div class="btns"><button data-act="leave">나가기</button></div>';
       }
     } else if (m.lastRound.redo) {
-      html = '<h2>' + (m.lastRound.limit ? A.THIN.limit + '샷 한도 · 남은 돌이 같다' : '둘 다 떨어졌다') + '</h2>' + score + '<p class="sub">이 판은 다시 한다. 점수와 증강은 그대로, 선공도 같다(' + NAMES[m.starter] + ').</p>' +
+      html = '<h2>' + (m.lastRound.limit ? A.thinLimitOf(m) + '샷 한도 · 남은 돌이 같다' : '둘 다 떨어졌다') + '</h2>' + score + '<p class="sub">이 판은 다시 한다. 점수와 증강은 그대로, 선공도 같다(' + NAMES[m.starter] + ').</p>' +
         (mayPress ? '<div class="btns"><button class="primary" data-act="next-round">이 판 다시</button></div>' : waitLine(NAMES[actor] + ' 쪽이 누르면 시작한다.'));
     } else {
       var w = m.lastRound.winner;
       var loser = 1 - w;
       var next = m.settings.pickMode === 'both' ? '둘 다 증강을 하나씩 더 고른다.' : '진 ' + josa(NAMES[loser], '이', '가') + ' 증강을 하나 고른다.';
       html = '<h2><span class="dot p' + w + '" style="vertical-align:-2px"></span> ' + josa(NAMES[w], '이', '가') + ' 이 판을 이겼다</h2>' + score +
-        (m.lastRound.limit ? '<p class="sub">' + A.THIN.limit + '샷 한도에 닿아 남은 돌이 많은 쪽이 가져갔다.</p>' : '') +
+        (m.lastRound.limit ? '<p class="sub">' + A.thinLimitOf(m) + '샷 한도에 닿아 남은 돌이 많은 쪽이 가져갔다.</p>' : '') +
         '<p class="sub">다음 판은 진 ' + josa(NAMES[loser], '이', '가') + ' 먼저 친다. ' + next + '</p>' +
         (mayPress ? '<div class="btns"><button class="primary" data-act="next-round">다음 판</button></div>' : waitLine(NAMES[actor] + ' 쪽이 다음 판을 누르면 시작한다.'));
     }
@@ -1617,6 +1693,21 @@
       changed('wobble');
     });
   });
+  document.querySelectorAll('#seg-size button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.boardSize = b.dataset.size;
+      settings.stoneCount = A.SIZES[b.dataset.size].stones; // 그 크기의 기본 돌 수(바꿔 볼 수 있다)
+      settings = A.sanitizeSettings(settings);
+      changed('boardSize');
+    });
+  });
+  document.querySelectorAll('#seg-orient button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.orient = b.dataset.orient;
+      settings = A.sanitizeSettings(settings);
+      changed('orient');
+    });
+  });
   document.querySelectorAll('#seg-long button').forEach(function (b) {
     b.addEventListener('click', function () {
       settings.longRound = b.dataset.long;
@@ -1679,13 +1770,13 @@
   function structuralDiff() {
     if (!ui.m || online()) return false;
     var s = ui.m.settings;
-    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry || (s.gift || 'off') !== settings.gift || (s.longRound || 'off') !== settings.longRound));
+    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry || (s.gift || 'off') !== settings.gift || (s.longRound || 'off') !== settings.longRound)) || (s.boardSize || 'normal') !== settings.boardSize;
   }
 
   function fillSettings() {
     $('v-stoneCount').textContent = settings.stoneCount + '개';
     RANGE_KEYS.forEach(function (k) { $('s-' + k).value = settings[k]; });
-    $('v-stoneRadius').textContent = '1/' + (A.W / (2 * settings.stoneRadius)).toFixed(1);
+    $('v-stoneRadius').textContent = '1/' + (A.SIZES[settings.boardSize || 'wide'].w / (2 * settings.stoneRadius)).toFixed(1);
     $('v-power').textContent = settings.power.toFixed(2);
     $('v-slide').textContent = settings.slide.toFixed(2);
     $('v-bounce').textContent = settings.bounce.toFixed(2);
@@ -1697,6 +1788,8 @@
     document.querySelectorAll('#seg-aim button').forEach(function (b) { b.classList.toggle('on', b.dataset.aim === settings.aimMode); });
     document.querySelectorAll('#seg-gift button').forEach(function (b) { b.classList.toggle('on', b.dataset.gift === settings.gift); });
     document.querySelectorAll('#seg-long button').forEach(function (b) { b.classList.toggle('on', b.dataset.long === settings.longRound); });
+    document.querySelectorAll('#seg-size button').forEach(function (b) { b.classList.toggle('on', b.dataset.size === settings.boardSize); });
+    document.querySelectorAll('#seg-orient button').forEach(function (b) { b.classList.toggle('on', b.dataset.orient === settings.orient); });
     document.querySelectorAll('#seg-miss button').forEach(function (b) { b.classList.toggle('on', b.dataset.miss === settings.miss); });
     $('row-miss').style.display = settings.aimMode === 'bar' ? '' : 'none';
     $('set-apply').style.display = structuralDiff() ? '' : 'none';
@@ -1714,6 +1807,7 @@
   function frame(now) {
     window.requestAnimationFrame(frame); // 그리다가 문제가 나도 다음 프레임은 돈다
     var dt = Math.min((now - last) / 1000, 0.05);
+    relayout();
     if (now < ui.freezeUntil) dt = 0; // 돌이 빠지는 순간 짧게 멈췄다 간다(보이는 쪽만. 끝난 상태는 그대로)
     last = now;
     if (online() && ui.session) {

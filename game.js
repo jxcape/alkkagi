@@ -28,8 +28,25 @@
 })(this, function (AUGMENTS) {
   'use strict';
 
+  // 판 크기(12/8 5판: 경기마다 고른다). W, H, K 는 "지금 계산 중인 경기"의 판이다.
+  // 밖에서 부르는 함수는 모두 첫 인자인 경기로 useDims 를 먼저 부른다(맨 아래 내보내기에서 감싼다)
+  var SIZES = {
+    normal: { w: 420, h: 600, stones: 5 }, // 4판 그대로
+    wide: { w: 500, h: 800, stones: 7 }, // 넓게(기본, Liz 임시 값)
+    huge: { w: 600, h: 960, stones: 7 } // 아주 넓게(Liz 임시 값)
+  };
+  var SIZE_NAMES = ['normal', 'wide', 'huge'];
   var W = 420;
-  var H = 600; // 12/8 4판: 450 → 600. 휴대폰 세로 화면을 더 채운다
+  var H = 600;
+  var K = 1; // 빠르기·마찰 배수: 판 긴 쪽 / 600. 꽉 친 돌이 혼자 가는 거리가 판 긴 쪽의 0.9 로 같게
+  // 예전 판이 저장한 경기(boardSize 칸이 없는 것)는 보통 크기(420×600)로 잇는다
+  function sizeOf(m) { return SIZES[(m && m.settings && m.settings.boardSize) || 'normal'] || SIZES.normal; }
+  function useDims(m) {
+    var z = sizeOf(m);
+    W = z.w;
+    H = z.h;
+    K = z.h / 600;
+  }
   var DT = 1 / 240; // 물리 한 걸음(초)
   var C = {
     MAX_PULL: 125, // 돌 가운데에서 이만큼 당기면 힘이 꽉 찬다(판 단위, 폭 390 화면에서 약 110px). 화면 쪽이 쓴다
@@ -45,8 +62,8 @@
   };
 
   var DEFAULT_SETTINGS = {
-    stoneCount: 5,
-    stoneRadius: 23, // 지름이 판 폭의 1/9쯤
+    stoneCount: 7, // 판 크기의 기본 돌 수를 따른다(보통 5, 넓게·아주 넓게 7)
+    stoneRadius: 23, // 지름이 보통 판 폭의 1/9쯤
     pickMode: 'both', // 'both' 둘 다 고른다 / 'loser' 진 사람만 고른다
     power: 1, // 힘
     slide: 1, // 미끄러짐
@@ -99,6 +116,11 @@
     s.gift = GIFT_MODES.indexOf(src.gift) >= 0 ? src.gift : 'instant';
     // 긴 판: 살얼음(기본) / 없음. 12/8 4판 고침(Liz가 임시로 정함)
     s.longRound = src.longRound === 'off' ? 'off' : 'thin';
+    // 판 크기: 보통 / 넓게(기본) / 아주 넓게. 돌 수를 안 정했으면 그 크기의 기본 돌 수
+    s.boardSize = SIZE_NAMES.indexOf(src.boardSize) >= 0 ? src.boardSize : 'wide';
+    if (src.stoneCount === undefined || src.stoneCount === null || src.stoneCount === '') s.stoneCount = SIZES[s.boardSize].stones;
+    // 판 방향(화면만 쓴다): 자동(가로가 긴 화면이면 눕힌다) / 세로
+    s.orient = src.orient === 'portrait' ? 'portrait' : 'auto';
     // 증강 묶음: 전부(기본, 열다섯) / 견본 다섯. 예전 설정의 trial 칸은 이제 쓰지 않는다
     s.pool = src.pool === 'sample' ? 'sample' : 'all';
     return s;
@@ -129,9 +151,18 @@
   // 살얼음: 한 판에서 친 횟수가 start 에 닿으면 판 전체가 미끄러워지기 시작해 every 샷마다 한 단계씩 더 미끄러워진다.
   // 단계마다 마찰과 속도에 비례한 줄어듦을 같이 mul 로 나눠, 같은 힘에 가는 거리가 mul 배가 된다. limit 샷이면 판이 끝난다
   // 시작 값 24샷·4샷마다에서 시험으로 고쳤다: 아무렇게나 치는 판의 16%에 걸려서 36샷·3샷마다로(2.4%, 만근추끼리 가장 긴 판 49샷)
-  var THIN = { start: 36, every: 3, mul: 1.5, limit: 100, maxLevel: 12 };
+  var THIN = { every: 3, mul: 1.5, maxLevel: 12 }; // 시작 샷 수와 한도는 판 크기마다(THIN_BY)
   function thinOn(m) { return m.mode === 'match' && m.settings.longRound === 'thin'; } // 예전 판이 저장한 경기(칸 없음)는 살얼음 없이
-  function thinLevelFor(n) { return n >= THIN.start ? Math.min(THIN.maxLevel, 1 + Math.floor((n - THIN.start) / THIN.every)) : 0; }
+  // 판 크기마다 시작 샷 수와 한 판 한도(5판: 돌이 늘고 판이 길어져 다시 맞췄다. Liz 임시 값)
+  // 아무렇게나 치는 200경기에서 살얼음이 걸린 판: 보통 4.5%, 넓게 4.4%, 아주 넓게 4.2%. 만근추끼리 60판 가장 긴 판 71·78·81샷
+  var THIN_BY = { normal: { start: 52, limit: 130 }, wide: { start: 62, limit: 160 }, huge: { start: 62, limit: 170 } };
+  function thinOf(m) { return THIN_BY[(m && m.settings && m.settings.boardSize) || 'normal'] || THIN_BY.normal; }
+  // n 샷이 지난 뒤의 단계. m 을 안 주면 보통 크기
+  function thinLevelFor(n, m) {
+    var st = thinOf(m).start;
+    return n >= st ? Math.min(THIN.maxLevel, 1 + Math.floor((n - st) / THIN.every)) : 0;
+  }
+  function thinLimitOf(m) { return thinOf(m).limit; }
   function thinFactor(m) { return m.thinLevel ? Math.pow(THIN.mul, m.thinLevel) : 1; }
   var BAR = {
     zone: { low: 0.3, mid: 0.2, high: 0.12 }, // 가운데 칸 너비(막대 전체에 대한 몫)
@@ -224,12 +255,14 @@
 
   function baseMatch(settings, seed, mode) {
     if (seed === undefined || seed === null) seed = Math.floor(Math.random() * 4294967296);
+    var st = sanitizeSettings(settings);
+    useDims({ settings: st });
     return {
       v: 1,
       mode: mode, // 'match' 경기 / 'sandbox' 증강 시험판
       W: W,
       H: H,
-      settings: sanitizeSettings(settings),
+      settings: st,
       seed: seed >>> 0,
       rngState: seed >>> 0,
       round: 1,
@@ -500,7 +533,9 @@
     m.giftWait = [];
     if (m.giftSeq === undefined) m.giftSeq = 0;
     if (giftModeOf(m) === 'off' || m.mode !== 'match') return;
-    var xs = GIFT.count === 2 ? [0.3, 0.7] : [0.2, 0.5, 0.8];
+    // 선물 수는 판 넓이에 맞춘다: 보통 3, 넓게 4, 아주 넓게 5(가운데 가로줄, 두 사람에게서 같은 거리)
+    var size = (m.settings && m.settings.boardSize) || 'normal';
+    var xs = size === 'huge' ? [0.12, 0.31, 0.5, 0.69, 0.88] : size === 'wide' ? [0.14, 0.38, 0.62, 0.86] : [0.2, 0.5, 0.8];
     xs.forEach(function (fx) {
       for (var d = 0; d <= 4; d++) {
         var y = H / 2 + (d % 2 ? 1 : -1) * Math.ceil(d / 2) * 40;
@@ -689,7 +724,7 @@
         var L = Math.sqrt(dx * dx + dy * dy);
         if (L < 1e-9 || k <= 0) return fail('방향이나 세기가 없다');
         k = Math.min(k, 1);
-        var speed = k * C.V_MAX * m.settings.power * s.flick;
+        var speed = k * C.V_MAX * K * m.settings.power * s.flick;
         var mass0 = s.mass;
         if (s.mass > 1) speed = speed / Math.sqrt(s.mass); // 무거운 돌은 같은 당김에 느리게 나간다(만근추 2배면 약 0.71배)
         s.vx = (dx / L) * speed;
@@ -876,7 +911,7 @@
 
   function explode(m, cx, cy, Rgiven, speedGiven) {
     var R = Rgiven || C.BLAST_R * m.settings.stoneRadius;
-    var BS = speedGiven || C.BLAST_SPEED;
+    var BS = (speedGiven || C.BLAST_SPEED) * K;
     m.stones.forEach(function (s) {
       if (!s.alive) return;
       var dx = s.x - cx;
@@ -969,16 +1004,16 @@
 
   function capSpeed(s) {
     var sp = Math.sqrt(s.vx * s.vx + s.vy * s.vy);
-    if (sp > C.SPEED_CAP) {
-      s.vx = (s.vx / sp) * C.SPEED_CAP;
-      s.vy = (s.vy / sp) * C.SPEED_CAP;
+    if (sp > C.SPEED_CAP * K) {
+      s.vx = (s.vx / sp) * C.SPEED_CAP * K;
+      s.vy = (s.vy / sp) * C.SPEED_CAP * K;
     }
   }
 
   function physicsStep(m) {
     var stones = m.stones;
     var tf = thinFactor(m); // 살얼음: 단계마다 미끄러워진다
-    var decel = C.DECEL / m.settings.slide / tf;
+    var decel = (C.DECEL * K) / m.settings.slide / tf;
     var damp = C.DAMP / tf;
     var e = m.settings.bounce;
     var i, j, s;
@@ -1006,7 +1041,7 @@
           s.vx *= ns / sp;
           s.vy *= ns / sp;
           // 뒷바람은 구르는 돌만 민다. 그 자리 마찰의 80%를 넘지 않아 돌이 언젠가 선다
-          if (wind) s.vy += wind.dir * Math.min(wind.acc, 0.8 * dec) * DT;
+          if (wind) s.vy += wind.dir * Math.min(wind.acc * K, 0.8 * dec) * DT;
         }
       }
       s.x += s.vx * DT;
@@ -1048,7 +1083,7 @@
           a.vy -= (jimp / a.mass) * ny;
           b.vx += (jimp / b.mass) * nx;
           b.vy += (jimp / b.mass) * ny;
-          if (-vrel > 60) emit(m, { type: 'hit', x: a.x + nx * a.r, y: a.y + ny * a.r, power: Math.min(1, -vrel / C.V_MAX) });
+          if (-vrel > 60) emit(m, { type: 'hit', x: a.x + nx * a.r, y: a.y + ny * a.r, power: Math.min(1, -vrel / (C.V_MAX * K)), heavy: Math.max(a.mass, b.mass) >= 3, hx: (a.mass >= b.mass ? a : b).x, hy: (a.mass >= b.mass ? a : b).y });
         }
         if (pre) collideHooks(m, a, b, pre, nx, ny, first);
         if (first) {
@@ -1082,7 +1117,7 @@
             s.vx -= kick * vn * qnx;
             s.vy -= kick * vn * qny;
             capSpeed(s);
-            if (-vn > 30) emit(m, { type: 'pillar', x: pl.x + qnx * pl.r, y: pl.y + qny * pl.r, power: Math.min(1, -vn / C.V_MAX) });
+            if (-vn > 30) emit(m, { type: 'pillar', x: pl.x + qnx * pl.r, y: pl.y + qny * pl.r, power: Math.min(1, -vn / (C.V_MAX * K)) });
           }
         }
       }
@@ -1241,11 +1276,11 @@
       return;
     }
 
-    // 3. 승패. 살얼음을 켠 경기는 한 판 한도(THIN.limit 샷)에 닿으면 남은 돌이 많은 쪽이 가져가고, 같으면 그 판을 다시 한다
+    // 3. 승패. 살얼음을 켠 경기는 한 판 한도(THIN_BY 의 limit 샷)에 닿으면 남은 돌이 많은 쪽이 가져가고, 같으면 그 판을 다시 한다
     if (m.roundShots !== undefined) m.roundShots++;
     var a0 = aliveCount(m, 0);
     var a1 = aliveCount(m, 1);
-    var atLimit = thinOn(m) && m.roundShots >= THIN.limit && a0 > 0 && a1 > 0;
+    var atLimit = thinOn(m) && m.roundShots >= thinLimitOf(m) && a0 > 0 && a1 > 0;
     if (a0 === 0 || a1 === 0 || atLimit) {
       m.shot = null;
       dropClones();
@@ -1271,10 +1306,10 @@
 
     // 살얼음: 단계가 오르면 알린다(다음 샷부터 미끄러워진다)
     if (thinOn(m)) {
-      var lv = thinLevelFor(m.roundShots);
+      var lv = thinLevelFor(m.roundShots, m);
       if (lv > (m.thinLevel || 0)) {
         m.thinLevel = lv;
-        emit(m, { type: 'thinIce', level: lv, shots: m.roundShots, limit: THIN.limit });
+        emit(m, { type: 'thinIce', level: lv, shots: m.roundShots, limit: thinLimitOf(m) });
       }
     }
 
@@ -1429,9 +1464,9 @@
     });
   }
 
-  return {
+  var API = {
     // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
-    BUILD: '2026-12-08f',
+    BUILD: '2026-12-08g',
     W: W,
     H: H,
     DT: DT,
@@ -1462,6 +1497,10 @@
     GIFT: GIFT,
     THIN: THIN,
     thinLevelFor: thinLevelFor,
+    thinLimitOf: thinLimitOf,
+    THIN_BY: THIN_BY,
+    SIZES: SIZES,
+    dims: function (m) { var z = sizeOf(m); return { w: z.w, h: z.h }; },
     thinFactor: thinFactor,
     GIFT_MODES: GIFT_MODES,
     giftRadius: giftRadius,
@@ -1484,4 +1523,14 @@
     exportState: exportState,
     importState: importState
   };
+  // 경기(돌 배열이 있는 것)를 첫 인자로 받는 함수는 그 경기의 판 크기로 W, H, K 를 맞춘 뒤 부른다
+  Object.keys(API).forEach(function (key) {
+    var fn = API[key];
+    if (typeof fn !== 'function') return;
+    API[key] = function (m) {
+      if (m && typeof m === 'object' && Array.isArray(m.stones)) useDims(m);
+      return fn.apply(this, arguments);
+    };
+  });
+  return API;
 });

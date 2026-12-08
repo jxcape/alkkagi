@@ -558,13 +558,13 @@
 
   // 선물 상자(판 좌표, 화면 방향으로 세운다)
   var GIFT_COLORS = [['#e53935', '#ffd54f'], ['#2e7d32', '#ffffff'], ['#1e88e5', '#ffd54f'], ['#8e24aa', '#ffffff']];
-  function drawGift(g, gf, r, u, now, flip) {
+  function drawGift(g, gf, r, u, now, ang) {
     var bob = Math.sin(now / 320 + gf.id) * 2 * u;
     var cc = GIFT_COLORS[gf.id % GIFT_COLORS.length];
     var s = r * 1.5;
     g.save();
     g.translate(gf.x, gf.y);
-    if (flip) g.rotate(Math.PI);
+    if (ang) g.rotate(-ang); // 판을 돌려 그려도 상자는 화면 방향으로 선다
     g.fillStyle = 'rgba(30, 60, 90, 0.25)';
     g.beginPath();
     g.ellipse(0, s * 0.55, s * 0.6, s * 0.18, 0, 0, Math.PI * 2);
@@ -669,6 +669,11 @@
         } else if (kind === 'mine') {
           burst(0.5, 0.8, 300, 0.6, 0, 'lowpass');
           tone('sine', 120, 40, 0.4, 0.6);
+        } else if (kind === 'thud') {
+          // 무거운 돌을 맞힌 소리: 낮고 둔한 쿵
+          tone('sine', 110, 42, 0.32, 0.7 * k);
+          tone('triangle', 220, 70, 0.12, 0.25 * k);
+          burst(0.18, 0.45 * k, 260, 0.8, 0, 'lowpass');
         } else if (kind === 'crack') {
           // 얼음 금 가는 소리
           [0, 0.05, 0.11].forEach(function (d) { burst(0.05, 0.4 * k, 3200 + d * 9000, 3, d, 'bandpass'); });
