@@ -69,6 +69,9 @@
     this.now = o.now || function () { return Date.now(); };
     this.seedFn = o.seedFn || function () { return Math.floor(Math.random() * 4294967296); };
     this.autoRun = !!o.autoRun; // 시험용: 샷을 바로 끝까지 계산한다
+    this.build = o.build || (o.A && o.A.BUILD) || '';
+    this.peerBuild = null; // 상대가 알려 준 게임 판 이름. 다르면 경기를 멈추고 새로 고침을 청한다
+    this.buildMismatch = false;
     this.m = null;
     this.outSeq = 0;
     this.sentLog = [];
@@ -135,7 +138,7 @@
   Session.prototype._hello = function () {
     this.lastHello = this.now();
     var m = this.m;
-    this._send({ t: 'hello', last: this.outSeq, gen: m ? m.gen : 0, v: m ? m.version : -1 }, false);
+    this._send({ t: 'hello', b: this.build, last: this.outSeq, gen: m ? m.gen : 0, v: m ? m.version : -1 }, false);
   };
 
   // ---------- 내가 하는 일 ----------
@@ -147,7 +150,7 @@
 
   Session.prototype.canAct = function () {
     var m = this.m;
-    if (this.me === null || !m || !this.gotState || !this.peerHere()) return false;
+    if (this.me === null || !m || !this.gotState || !this.peerHere() || this.buildMismatch) return false;
     if (this.awaitSettle || this.awaitState || this.pendingSettle || this.queue.length) return false;
     if (m.phase === 'moving') return false;
     return actorOf(m) === this.me;
@@ -224,7 +227,7 @@
     var now = this.now();
     if (this.me !== null && this.m && now - this.lastPing >= PING_MS) {
       this.lastPing = now;
-      this._send({ t: 'ping', last: this.outSeq, gen: this.m.gen, v: this.m.version }, false);
+      this._send({ t: 'ping', b: this.build, last: this.outSeq, gen: this.m.gen, v: this.m.version }, false);
     }
     if (!this.gotState && now - this.lastHello >= HELLO_MS) this._hello();
     // 구경꾼은 진짜 중계에서 보낼 수 없어서(hello, need 가 안 간다) 선수 쪽이 먼저 뿌려 준다.
@@ -254,6 +257,10 @@
     if (this.retired[msg.ep]) return;
     this.stats.received++;
     if (this.me !== null && R === otherRole(this.role) && msg.ack) this._prune(msg.ack);
+    if ((R === 'host' || R === 'guest') && R !== this.role && (msg.t === 'hello' || msg.t === 'ping' || msg.t === 'state')) {
+      this.peerBuild = msg.b || '(예전 판)'; // 0fc7e97 판은 판 이름을 보내지 않는다
+      this.buildMismatch = this.peerBuild !== this.build;
+    }
     switch (msg.t) {
       case 'hello': this._onHello(msg); break;
       case 'ping': this._onPing(msg); break;
@@ -375,7 +382,7 @@
     var k = this.known[o];
     if (k) seen[o] = [k.ep, k.applied];
     this.stats.stateSent++;
-    this._send({ t: 'state', to: toEp, reply: !!reply, state: this.A.exportState(this.m), gen: this.m.gen, v: this.m.version, seen: seen }, false);
+    this._send({ t: 'state', b: this.build, to: toEp, reply: !!reply, state: this.A.exportState(this.m), gen: this.m.gen, v: this.m.version, seen: seen }, false);
   };
 
   Session.prototype._requestState = function (R) {
@@ -452,6 +459,7 @@
   Session.prototype.status = function () {
     var m = this.m;
     if (!m) return 'connecting';
+    if (this.buildMismatch) return 'oldBuild';
     if (this.me === null) return 'watching';
     if (!this.peerHere()) return 'waitingPeer';
     if (this.awaitState || !this.gotState) return 'syncing';

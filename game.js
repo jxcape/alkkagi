@@ -62,7 +62,7 @@
   var FEEL_KEYS = ['power', 'slide', 'bounce'];
 
   // 증강 시험판에서 돌에 붙는 증강을 붙일 흑 돌 자리(돌 수에 맞춰 줄인다)
-  var SANDBOX_STONE = { heavy: 1, feather: 3 };
+  var SANDBOX_STONE = { heavy: 1, feather: 3, rubber: 4, king: 0 };
 
   var BY_ID = {};
   AUGMENTS.forEach(function (a) { BY_ID[a.id] = a; });
@@ -85,6 +85,8 @@
       if (k === 'stoneCount' || k === 'stoneRadius') v = Math.round(v);
       s[k] = v;
     });
+    // 시험 증강 섞기. 켰을 때만 칸을 둔다(끈 경기의 상태가 0fc7e97 판과 글자까지 같게)
+    if (src.trial === true) s.trial = true;
     return s;
   }
 
@@ -194,6 +196,8 @@
   function applyStoneAugments(m) {
     m.stones.forEach(function (s) {
       s.mass = 1; s.flick = 1; s.aug = null;
+      s.r = m.settings.stoneRadius;
+      if (s.bounceAdd !== undefined) delete s.bounceAdd;
     });
     for (var p = 0; p < 2; p++) {
       m.owned[p].forEach(function (o) {
@@ -204,6 +208,8 @@
         s.mass = a.stone.mass;
         s.flick = a.stone.flick;
         s.aug = a.id;
+        if (a.stone.radius) s.r = m.settings.stoneRadius * a.stone.radius;
+        if (a.stone.bounceAdd) s.bounceAdd = a.stone.bounceAdd;
       });
     }
   }
@@ -246,7 +252,7 @@
   function poolFor(m, p) {
     var have = {};
     m.owned[p].forEach(function (o) { have[o.id] = true; });
-    return AUGMENTS.filter(function (a) { return !have[a.id]; }).map(function (a) { return a.id; });
+    return AUGMENTS.filter(function (a) { return !have[a.id] && (!a.trial || m.settings.trial); }).map(function (a) { return a.id; });
   }
 
   function drawOffer(m, p, avoid) {
@@ -261,10 +267,12 @@
     return !!(m.pick && m.phase === 'pick' && !m.pick.rerolled && poolFor(m, m.pick.player).length > 3);
   }
 
-  function grantAugment(m, p, id, stoneIdx) {
+  function grantAugment(m, p, id, stoneIdx, spot) {
     var a = BY_ID[id];
     if (!a) throw new Error('없는 증강: ' + id);
-    m.owned[p].push({ id: id, stone: a.target === 'stone' ? (stoneIdx === undefined ? null : stoneIdx) : null });
+    var entry = { id: id, stone: a.target === 'stone' ? (stoneIdx === undefined ? null : stoneIdx) : null };
+    if (a.target === 'spot') entry.spot = { x: spot.x, y: spot.y }; // 구멍처럼 판의 자리에 거는 증강
+    m.owned[p].push(entry);
     if (a.toggle) m.toggles[p][id] = !!a.toggle.default;
     applyStoneAugments(m);
   }
@@ -275,6 +283,40 @@
     m.owned[p].forEach(function (o) { if (o.stone !== null) used[o.stone] = true; });
     var out = [];
     for (var i = 0; i < m.settings.stoneCount; i++) if (!used[i]) out.push(i);
+    return out;
+  }
+
+  // 판의 자리에 거는 증강(구멍)의 반지름
+  function holeRadius(m, a) {
+    return m.settings.stoneRadius * ((a && a.value && a.value.r) || 1.1);
+  }
+
+  // 구멍을 뚫어도 되는 자리인가: 판 안, 지금 놓인 돌과 다른 구멍에서 떨어져 있어야 한다
+  function spotOk(m, x, y, id) {
+    var a = BY_ID[id || 'hole'];
+    var hr = holeRadius(m, a);
+    if (!isFinite(x) || !isFinite(y)) return false;
+    if (x < hr || x > W - hr || y < hr || y > H - hr) return false;
+    for (var i = 0; i < m.stones.length; i++) {
+      var st = m.stones[i];
+      if (!st.alive) continue;
+      if (Math.hypot(st.x - x, st.y - y) < hr + st.r + 4) return false;
+    }
+    var hs = holesOf(m) || [];
+    for (var j = 0; j < hs.length; j++) if (Math.hypot(hs[j].x - x, hs[j].y - y) < hs[j].r + hr) return false;
+    return true;
+  }
+
+  // 판에 뚫린 구멍들. 없으면 null
+  function holesOf(m) {
+    var out = null;
+    for (var p = 0; p < 2; p++) {
+      m.owned[p].forEach(function (o) {
+        if (!o.spot) return;
+        if (!out) out = [];
+        out.push({ x: o.spot.x, y: o.spot.y, r: holeRadius(m, BY_ID[o.id]), owner: p });
+      });
+    }
     return out;
   }
 
@@ -313,7 +355,7 @@
         if (m.phase !== 'aim') return fail('지금은 칠 수 없다');
         if (p !== m.turn) return fail('차례가 아니다');
         var s = stoneOf(m, p, a.stone);
-        if (!s || !s.alive) return fail('칠 수 있는 돌이 아니다');
+        if (!s || !s.alive || s.clone) return fail('칠 수 있는 돌이 아니다');
         var dx = Number(a.dx), dy = Number(a.dy), k = Number(a.strength);
         if (!isFinite(dx) || !isFinite(dy) || !isFinite(k)) return fail('숫자가 아니다');
         var L = Math.sqrt(dx * dx + dy * dy);
@@ -326,6 +368,10 @@
         m.shotCount++;
         m.acc = 0;
         m.phase = 'moving';
+        if (anyHook(m, 'beforeShot')) {
+          runHook(m, 0, 'beforeShot', null, false);
+          runHook(m, 1, 'beforeShot', null, false);
+        }
         emit(m, { type: 'shoot', player: p, stoneId: s.id, strength: k });
         return { ok: true };
       }
@@ -335,11 +381,15 @@
         if (m.pick.offer.indexOf(a.id) < 0) return fail('선택지에 없는 증강이다');
         var aug = BY_ID[a.id];
         var slot = null;
+        var spot = null;
         if (aug.target === 'stone') {
           if (freeStoneSlots(m, p).indexOf(a.stone) < 0) return fail('붙일 수 없는 돌이다');
           slot = a.stone;
+        } else if (aug.target === 'spot') {
+          if (!a.spot || !spotOk(m, Number(a.spot.x), Number(a.spot.y), a.id)) return fail('그 자리에는 뚫을 수 없다');
+          spot = { x: Number(a.spot.x), y: Number(a.spot.y) };
         }
-        grantAugment(m, p, a.id, slot);
+        grantAugment(m, p, a.id, slot, spot);
         emit(m, { type: 'picked', player: p, id: a.id, stone: slot });
         advancePick(m);
         return { ok: true };
@@ -395,12 +445,71 @@
       turnMem: readOnly ? m.turnMem[p][id] || {} : memOf(m.turnMem, p, id),
       toggleOn: m.toggles[p][id] !== false,
       shot: m.shot,
+      has: function (other) { return m.owned[p].some(function (o) { return o.id === other; }); },
+      alive: function (who) { return aliveCount(m, who === undefined ? p : who); },
+      // 이번 샷 동안만 쓰는 기록. 부를 때 만든다(안 쓰는 경기의 상태를 바꾸지 않게)
+      shotMem: function () {
+        if (!m.shot) return {};
+        if (!m.shot.mem) m.shot.mem = [{}, {}];
+        return memOf(m.shot.mem, p, id);
+      },
       api: {
         explode: function (x, y) { explode(m, x, y); },
-        placeAtEdge: function (s) { placeAtEdge(m, s); }
+        placeAtEdge: function (s) { placeAtEdge(m, s); },
+        spawnClone: function (s) { return spawnClone(m, s); }
       },
       emit: function (e) { e.player = p; emit(m, e); }
     };
+  }
+
+  // 누구든 hook 이 있는 증강을 가졌나
+  function anyHook(m, hook) {
+    for (var p = 0; p < 2; p++) {
+      var list = m.owned[p];
+      for (var i = 0; i < list.length; i++) {
+        var a = BY_ID[list[i].id];
+        if (a && a.hooks && typeof a.hooks[hook] === 'function') return true;
+      }
+    }
+    return false;
+  }
+
+  // 얼음판: 가진 사람의 상대 쪽 절반에서 마찰이 줄어든다. 없으면 null
+  function iceOf(m) {
+    var out = null;
+    for (var p = 0; p < 2; p++) {
+      m.owned[p].forEach(function (o) {
+        var a = BY_ID[o.id];
+        if (!a || !a.board || !a.board.ice) return;
+        if (!out) out = { top: false, bottom: false, factor: a.board.ice };
+        if (p === 0) out.top = true; // 흑의 상대 쪽은 위
+        else out.bottom = true;
+      });
+    }
+    return out;
+  }
+
+  // 부딪힐 때의 튕김. 고무돌(돌 값)과 bounce 걸림 지점 중 큰 것
+  function hitBounce(m, a, b, e, first) {
+    var out = e;
+    var add = Math.max(a.bounceAdd || 0, b.bounceAdd || 0);
+    if (add) out = e + add;
+    var c = { a: a, b: b, first: first, e: out };
+    for (var p = 0; p < 2; p++) {
+      runHook(m, p, 'bounce', c, false).forEach(function (r) {
+        if (typeof r === 'number' && r > out) out = r;
+      });
+    }
+    return out;
+  }
+
+  // 부딪힌 뒤 속도를 바꾸는 증강(찰떡, 꿰뚫기, 도미노). 흑 것 먼저, 그다음 백 것
+  function collideHooks(m, a, b, pre, nx, ny, first) {
+    var c = { a: a, b: b, pre: pre, nx: nx, ny: ny, first: first };
+    runHook(m, 0, 'collide', c, false);
+    runHook(m, 1, 'collide', c, false);
+    capSpeed(a);
+    capSpeed(b);
   }
 
   // 사람 p 가 가진 증강 중 hook 이 있는 것을 차례로 부른다. stopOn 이면 처음 참인 결과에서 멈춘다.
@@ -452,6 +561,32 @@
     return false;
   }
 
+  // 분신(시험 증강): 튕긴 돌 옆에 같은 돌을 하나 더 놓아 나란히 보낸다. 샷이 끝나면 없어진다(resolveShot)
+  function spawnClone(m, s) {
+    var sp = Math.sqrt(s.vx * s.vx + s.vy * s.vy);
+    if (!(sp > 0)) return null;
+    var px = -s.vy / sp, py = s.vx / sp;
+    var off = 2 * s.r + 2;
+    var probe = { r: s.r };
+    for (var k = 0; k < 2; k++) {
+      var side = k === 0 ? 1 : -1;
+      var x = s.x + px * off * side;
+      var y = s.y + py * off * side;
+      if (x < s.r || x > W - s.r || y < s.r || y > H - s.r) continue;
+      if (overlapsAny(m, probe, x, y)) continue;
+      var c = {
+        id: m.stones.length, owner: s.owner, idx: -1, clone: true,
+        x: x, y: y, vx: s.vx, vy: s.vy,
+        r: s.r, mass: s.mass, flick: s.flick, aug: s.aug,
+        alive: true, pendingFall: false, fallTime: null, fallX: null, fallY: null
+      };
+      if (s.bounceAdd !== undefined) c.bounceAdd = s.bounceAdd;
+      m.stones.push(c);
+      return c;
+    }
+    return null;
+  }
+
   // 판 밖으로 나간 돌을 나간 쪽 가장자리 안쪽에 세운다. 자리가 차 있으면 가장자리를 따라 비켜 놓는다.
   function placeAtEdge(m, s) {
     var r = s.r;
@@ -496,13 +631,17 @@
     var decel = C.DECEL / m.settings.slide;
     var e = m.settings.bounce;
     var i, j, s;
+    var ice = iceOf(m); // 시험 증강. 없으면 null 이라 아래 계산이 0fc7e97 판과 같다
+    var trialHit = anyHook(m, 'bounce') || anyHook(m, 'collide') || stones.some(function (st) { return st.bounceAdd !== undefined; });
 
     for (i = 0; i < stones.length; i++) {
       s = stones[i];
       if (!s.alive) continue;
       var sp = Math.sqrt(s.vx * s.vx + s.vy * s.vy);
       if (sp > 0) {
-        var ns = sp - decel * DT - C.DAMP * sp * DT;
+        var dec = decel;
+        if (ice && ((ice.top && s.y < H / 2) || (ice.bottom && s.y >= H / 2))) dec = decel * ice.factor;
+        var ns = sp - dec * DT - C.DAMP * sp * DT;
         if (ns <= 0) { s.vx = 0; s.vy = 0; }
         else { s.vx *= ns / sp; s.vy *= ns / sp; }
       }
@@ -531,16 +670,24 @@
         b.x += nx * overlap * (a.mass / tm);
         b.y += ny * overlap * (a.mass / tm);
         var vrel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+        var shot = m.shot;
+        var first = !!(shot && !shot.contacted && (a.id === shot.stoneId || b.id === shot.stoneId));
+        var eHit = e;
+        var pre = null;
+        if (trialHit && vrel < 0) {
+          eHit = hitBounce(m, a, b, e, first);
+          pre = { avx: a.vx, avy: a.vy, bvx: b.vx, bvy: b.vy };
+        }
         if (vrel < 0) {
-          var jimp = (-(1 + e) * vrel) / (1 / a.mass + 1 / b.mass);
+          var jimp = (-(1 + eHit) * vrel) / (1 / a.mass + 1 / b.mass);
           a.vx -= (jimp / a.mass) * nx;
           a.vy -= (jimp / a.mass) * ny;
           b.vx += (jimp / b.mass) * nx;
           b.vy += (jimp / b.mass) * ny;
           if (-vrel > 60) emit(m, { type: 'hit', x: a.x + nx * a.r, y: a.y + ny * a.r, power: Math.min(1, -vrel / C.V_MAX) });
         }
-        var shot = m.shot;
-        if (shot && !shot.contacted && (a.id === shot.stoneId || b.id === shot.stoneId)) {
+        if (pre) collideHooks(m, a, b, pre, nx, ny, first);
+        if (first) {
           shot.contacted = true;
           var me = a.id === shot.stoneId ? a : b;
           var sign = me === a ? 1 : -1;
@@ -550,13 +697,21 @@
       }
     }
 
+    var holes = holesOf(m); // 시험 증강 구멍. 없으면 null
     for (i = 0; i < stones.length; i++) {
       s = stones[i];
       if (!s.alive) continue;
       if (!isFinite(s.x) || !isFinite(s.y) || !isFinite(s.vx) || !isFinite(s.vy)) {
         throw new Error('돌 위치가 숫자가 아니다: ' + s.id);
       }
-      if (s.x < 0 || s.x > W || s.y < 0 || s.y > H) {
+      var gone = s.x < 0 || s.x > W || s.y < 0 || s.y > H;
+      if (!gone && holes) {
+        for (var hi = 0; hi < holes.length; hi++) {
+          var hx = s.x - holes[hi].x, hy = s.y - holes[hi].y;
+          if (hx * hx + hy * hy < holes[hi].r * holes[hi].r) { gone = true; break; }
+        }
+      }
+      if (gone) {
         // 판 밖으로 나갔다. 탈락 처리는 모든 돌이 멈춘 뒤에 한다(낙하산이 거기서 걸린다).
         s.alive = false;
         s.pendingFall = true;
@@ -617,7 +772,7 @@
 
   function aliveCount(m, p) {
     var n = 0;
-    m.stones.forEach(function (s) { if (s.alive && s.owner === p) n++; });
+    m.stones.forEach(function (s) { if (s.alive && s.owner === p && !s.clone) n++; });
     return n;
   }
 
@@ -625,6 +780,13 @@
     var shot = m.shot;
     m.version++;
     m.acc = 0; // 프레임 빠르기에 따라 남는 몫을 비워, 멈춘 뒤의 상태가 기기마다 같게 한다
+
+    // 분신(시험 증강): 떨어진 것은 바로 없앤다(탈락으로 세지 않고 낙하산도 안 쓴다). 서 있는 것은 차례가 끝날 때 없앤다
+    var hasClone = m.stones.some(function (st) { return st.clone; });
+    if (hasClone) m.stones = m.stones.filter(function (st) { return !(st.clone && (st.pendingFall || !st.alive)); });
+    function dropClones() {
+      if (hasClone) m.stones = m.stones.filter(function (st) { return !st.clone; });
+    }
 
     // 2. 판 밖으로 나간 돌을 나간 순서대로 탈락 처리한다. 낙하산이 남아 있으면 되돌린다.
     var out = m.stones.filter(function (s) { return s.pendingFall; });
@@ -646,6 +808,7 @@
 
     // 증강 시험판: 차례와 승패가 없다. 연타는 알림만 보인다.
     if (m.mode === 'sandbox') {
+      dropClones();
       runHook(m, shot.player, 'afterShot', null, true);
       m.turnMem[shot.player] = {};
       m.shot = null;
@@ -659,6 +822,7 @@
     var a1 = aliveCount(m, 1);
     if (a0 === 0 || a1 === 0) {
       m.shot = null;
+      dropClones();
       if (a0 === 0 && a1 === 0) {
         m.lastRound = { winner: null, redo: true };
         m.phase = 'roundOver';
@@ -685,6 +849,7 @@
 
     // 5. 차례 넘기기
     if (!extra) {
+      dropClones();
       m.turn = 1 - m.turn;
       m.turnMem[m.turn] = {};
     }
@@ -702,9 +867,12 @@
     return m;
   }
 
-  function sandboxSlot(m, id) {
+  function sandboxSlot(m, id, used) {
+    var n = m.settings.stoneCount;
     var want = SANDBOX_STONE[id] !== undefined ? SANDBOX_STONE[id] : 0;
-    return Math.min(want, m.settings.stoneCount - 1);
+    if (want < n && !used[want]) return want;
+    for (var i = 0; i < n; i++) if (!used[i]) return i;
+    return null; // 돌보다 돌 증강이 많으면 붙일 자리가 없다
   }
 
   function sandboxSet(m, id, on) {
@@ -713,11 +881,38 @@
     m.sandboxOn[id] = !!on;
     m.owned[0] = [];
     m.toggles[0] = {};
+    var used = {};
     AUGMENTS.forEach(function (a) {
-      if (m.sandboxOn[a.id]) grantAugment(m, 0, a.id, a.target === 'stone' ? sandboxSlot(m, a.id) : undefined);
+      if (!m.sandboxOn[a.id]) return;
+      var slot;
+      var spot;
+      if (a.target === 'stone') {
+        slot = sandboxSlot(m, a.id, used);
+        if (slot !== null) used[slot] = true;
+      }
+      if (a.target === 'spot') {
+        spot = sandboxSpot(m, a.id);
+        if (!spot) return; // 뚫을 자리가 없으면 켜지 않는다
+      }
+      grantAugment(m, 0, a.id, slot, spot);
     });
     applyStoneAugments(m);
     return true;
+  }
+
+  // 증강 시험판의 구멍 자리: 백 돌 앞(판 세로 42%). 막혀 있으면 가까운 빈 자리
+  function sandboxSpot(m, id) {
+    var want = { x: W / 2, y: H * 0.42 };
+    if (spotOk(m, want.x, want.y, id)) return want;
+    for (var ring = 1; ring < 12; ring++) {
+      for (var k = 0; k < 16; k++) {
+        var ang = (k / 16) * Math.PI * 2;
+        var x = want.x + Math.cos(ang) * ring * 15;
+        var y = want.y + Math.sin(ang) * ring * 15;
+        if (spotOk(m, x, y, id)) return { x: x, y: y };
+      }
+    }
+    return null;
   }
 
   // 다시 놓기: 처음 자리로, 판마다 한 번 효과도 회복
@@ -794,6 +989,8 @@
   }
 
   return {
+    // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
+    BUILD: '2026-12-08a',
     W: W,
     H: H,
     DT: DT,
@@ -813,6 +1010,8 @@
     canReroll: canReroll,
     freeStoneSlots: freeStoneSlots,
     grantAugment: grantAugment,
+    spotOk: spotOk,
+    holesOf: holesOf,
     tick: tick,
     runUntilStop: runUntilStop,
     aliveCount: aliveCount,

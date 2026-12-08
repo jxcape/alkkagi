@@ -134,6 +134,13 @@
     if (ui.placing && m.phase === 'pick') {
       var p = m.pick.player;
       if (!canControl(p)) return;
+      if (A.BY_ID[ui.placing].target === 'spot') {
+        // 구멍(시험 증강): 누른 자리에 뚫는다. 돌과 너무 가까우면 다시 누르게 한다
+        var r = submit({ type: 'pick', player: p, id: ui.placing, spot: { x: w.x, y: w.y } });
+        if (r && r.ok) ui.placing = null;
+        else toast('돌이나 가장자리와 너무 가깝다. 다른 자리를 누르세요', '#e0422f');
+        return;
+      }
       var free = A.freeStoneSlots(m, p);
       var target = nearestStone(w, function (s) { return s.owner === p && free.indexOf(s.idx) >= 0; });
       if (target) {
@@ -144,7 +151,7 @@
       return;
     }
     if (m.phase !== 'aim' || !canControl(m.turn)) return;
-    var s = nearestStone(w, function (st) { return st.owner === m.turn; });
+    var s = nearestStone(w, function (st) { return st.owner === m.turn && !st.clone; });
     if (!s) return;
     e.preventDefault();
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 없어도 된다 */ }
@@ -325,11 +332,38 @@
     g.strokeRect(0, 0, A.W, A.H);
   }
 
+  // 얼음판(시험 증강): 가진 사람의 상대 쪽 절반을 옅은 하늘색으로
+  function drawIce(m) {
+    for (var p = 0; p < 2; p++) {
+      var icy = m.owned[p].some(function (o) { var a = A.BY_ID[o.id]; return a && a.board && a.board.ice; });
+      if (!icy) continue;
+      g.fillStyle = 'rgba(150, 215, 255, 0.32)';
+      if (p === 0) g.fillRect(0, 0, A.W, A.H / 2);
+      else g.fillRect(0, A.H / 2, A.W, A.H / 2);
+    }
+  }
+
+  // 구멍(시험 증강)
+  function drawHoles(m) {
+    var hs = A.holesOf ? A.holesOf(m) : null;
+    if (!hs) return;
+    hs.forEach(function (h) {
+      var gr = g.createRadialGradient(h.x, h.y, h.r * 0.2, h.x, h.y, h.r);
+      gr.addColorStop(0, '#050505');
+      gr.addColorStop(1, '#2b1d10');
+      g.fillStyle = gr;
+      g.beginPath();
+      g.arc(h.x, h.y, h.r, 0, Math.PI * 2);
+      g.fill();
+      ring(h.x, h.y, h.r, h.owner === 0 ? '#111' : '#eee', 2.5 / L.scale);
+    });
+  }
+
   function drawStone(st, alpha, mul) {
     var r = st.r * (mul === undefined ? 1 : mul);
     if (r <= 0.5) return;
     g.save();
-    g.globalAlpha = alpha === undefined ? 1 : alpha;
+    g.globalAlpha = (alpha === undefined ? 1 : alpha) * (st.clone ? 0.6 : 1); // 분신은 옅게
     g.translate(st.x, st.y);
     if (ui.flip) g.rotate(Math.PI); // 돌의 그림자, 빛, 글자는 화면 방향 그대로
     g.fillStyle = 'rgba(0,0,0,0.35)';
@@ -351,6 +385,23 @@
     if (st.owner === 1) {
       g.strokeStyle = '#8f8e86';
       g.lineWidth = 1.2;
+      g.stroke();
+    }
+    if (st.clone && r > 6) {
+      g.setLineDash([4, 3]);
+      g.strokeStyle = '#7cb342';
+      g.lineWidth = 2.5;
+      g.beginPath();
+      g.arc(0, 0, r + 2, 0, Math.PI * 2);
+      g.stroke();
+      g.setLineDash([]);
+    }
+    if (!st.aug && st.mass >= 2 && r > 6) {
+      // 배수진(시험 증강)으로 무거워진 돌
+      g.strokeStyle = '#b5651d';
+      g.lineWidth = Math.max(2.5, r * 0.12);
+      g.beginPath();
+      g.arc(0, 0, Math.max(0.5, r - g.lineWidth / 2 + 0.5), 0, Math.PI * 2);
       g.stroke();
     }
     if (st.aug && A.BY_ID[st.aug] && r > 6) {
@@ -513,6 +564,8 @@
       g.rotate(Math.PI);
     }
     drawBoard();
+    drawIce(m);
+    drawHoles(m);
     var u = 1 / L.scale;
     var pulse = 0.5 + 0.5 * Math.sin(now / 260);
     // 차례인 사람 돌에 금색 테
@@ -542,7 +595,8 @@
 
   function chipHtml(a, p, interactive) {
     var where = a.stone !== null && a.stone !== undefined ? ' ' + (a.stone + 1) + '번 돌' : '';
-    var html = '<span class="chip" style="--c:' + a.color + '"><b>' + esc(a.name) + '</b>' + esc(where) + (a.status ? ' <span class="st">' + esc(a.status) + '</span>' : '') + '</span>';
+    var tag = A.BY_ID[a.id] && A.BY_ID[a.id].trial ? '<span class="trial-tag">시험</span>' : '';
+    var html = '<span class="chip" style="--c:' + a.color + '"><b>' + esc(a.name) + '</b>' + tag + esc(where) + (a.status ? ' <span class="st">' + esc(a.status) + '</span>' : '') + '</span>';
     if (a.toggle && interactive) {
       html += '<button class="chip-btn' + (a.toggle.on ? ' on' : '') + '" style="--c:' + a.color + '" data-toggle="' + a.id + '" data-player="' + p + '">' + esc(a.toggle.label) + (a.toggle.on ? ' 켜짐' : ' 꺼짐') + '</button>';
     } else if (a.toggle && online()) {
@@ -592,7 +646,7 @@
     if (ui.screen === 'sandbox') {
       topEl.className = 'bar top';
       topEl.innerHTML = '<div class="row"><span class="who"><span class="dot p1"></span>백 돌은 과녁</span></div>' +
-        '<div class="row"><span class="empty-note">흑 돌을 당겨 쳐 본다. 차례와 승패가 없다. 아래에서 증강을 켜고 끈다.</span></div>';
+        '<div class="row"><span class="empty-note">흑 돌을 당겨 쳐 본다. 차례와 승패가 없다. 아래 줄을 옆으로 밀면 시험 증강도 있다.</span></div>';
       var row = A.AUGMENTS.map(function (a) {
         var on = m.sandboxOn[a.id];
         var st = '';
@@ -601,10 +655,14 @@
           if (info && info.status) st = ' · ' + info.status;
           if (info && info.stone !== null) st = ' · ' + (info.stone + 1) + '번 돌';
         }
-        return '<button class="chip-btn' + (on ? ' on' : '') + '" style="--c:' + a.color + '" data-sandbox="' + a.id + '">' + esc(a.name) + esc(st) + '</button>';
+        return '<button class="chip-btn' + (on ? ' on' : '') + '" style="--c:' + a.color + '" data-sandbox="' + a.id + '">' + esc(a.name) + (a.trial ? '<span class="trial-tag">시험</span>' : '') + esc(st) + '</button>';
       }).join('');
+      var oldRow = bottomEl.querySelector('.row.scroll');
+      var keepScroll = oldRow ? oldRow.scrollLeft : 0; // 다시 그려도 밀어 둔 자리를 지킨다
       bottomEl.className = 'bar bottom active';
-      bottomEl.innerHTML = '<div class="row"><span class="who"><span class="dot p0"></span>흑 · 켤 증강</span><span class="count">남은 돌 ' + A.aliveCount(m, 0) + '</span><button class="chip-btn" style="margin-left:auto;--c:#ffcc33" data-act="sandbox-reset">다시 놓기</button></div><div class="row">' + row + '</div>';
+      bottomEl.innerHTML = '<div class="row"><span class="who"><span class="dot p0"></span>흑 · 켤 증강</span><span class="count">남은 돌 ' + A.aliveCount(m, 0) + '</span><button class="chip-btn" style="margin-left:auto;--c:#ffcc33" data-act="sandbox-reset">다시 놓기</button></div><div class="row scroll">' + row + '</div>';
+      var newRow = bottomEl.querySelector('.row.scroll');
+      if (newRow) newRow.scrollLeft = keepScroll;
       return;
     }
     var me = myPlayer();
@@ -640,14 +698,15 @@
     if (placing) {
       var a = A.BY_ID[ui.placing];
       panel.style.setProperty('--c', a.color);
-      $('place-msg').textContent = josa(a.name, '을', '를') + ' 붙일 ' + NAMES[m.pick.player] + ' 돌을 판에서 누르세요';
+      $('place-msg').textContent = a.target === 'spot' ? josa(a.name, '을', '를') + ' 뚫을 자리를 판에서 누르세요' : josa(a.name, '을', '를') + ' 붙일 ' + NAMES[m.pick.player] + ' 돌을 판에서 누르세요';
     }
     if (!show) return;
     var p = m.pick.player;
     var cards = m.pick.offer.map(function (id) {
       var a = A.BY_ID[id];
-      var where = a.target === 'stone' ? '돌 하나에 붙는다. 고른 뒤 판에서 돌을 누른다' : '나에게 붙는다';
-      return '<button class="card" style="--c:' + a.color + '" data-pick="' + id + '"><span class="swatch">' + esc(a.mark || a.name.charAt(0)) + '</span><span><div class="name">' + esc(a.name) + '</div><div class="desc">' + esc(a.desc) + '</div><div class="where">' + esc(where) + '</div></span></button>';
+      var where = a.target === 'stone' ? '돌 하나에 붙는다. 고른 뒤 판에서 돌을 누른다' : a.target === 'spot' ? '판의 한 자리에 뚫는다. 고른 뒤 판에서 자리를 누른다' : '나에게 붙는다';
+      var tag = a.trial ? '<span class="trial-tag">시험</span>' : '';
+      return '<button class="card" style="--c:' + a.color + '" data-pick="' + id + '"' + (a.trial ? ' data-trial-card="1"' : '') + '><span class="swatch">' + esc(a.mark || a.name.charAt(0)) + '</span><span><div class="name">' + esc(a.name) + tag + '</div><div class="desc">' + esc(a.desc) + '</div><div class="where">' + esc(where) + '</div></span></button>';
     }).join('');
     var rerollLabel = '다시 뽑기 (이번에 1번)';
     if (m.pick.rerolled) rerollLabel = '다시 뽑기 (썼다)';
@@ -710,6 +769,11 @@
       } else {
         var st = s.status();
         if (st === 'connecting') { show = true; msg = '방에 들어가는 중'; }
+        else if (st === 'oldBuild') {
+          show = true;
+          msg = '새로 고침해 주세요';
+          sub = '두 화면의 게임 판이 서로 다르다. 둘 다 새로 고침하면 같은 방으로 돌아와 이어 간다.';
+        }
         else if (st === 'waitingPeer') {
           show = true;
           msg = '상대를 기다리는 중';
@@ -745,7 +809,7 @@
     }
     $('title').textContent = title;
     var s = settings;
-    $('title-settings').textContent = '지금 설정: 돌 ' + s.stoneCount + '개 · ' + (s.pickMode === 'both' ? '둘 다 고른다' : '진 사람만 고른다') + ' · 힘 ' + s.power.toFixed(2) + ' · 미끄러짐 ' + s.slide.toFixed(2) + ' · 튕김 ' + s.bounce.toFixed(2);
+    $('title-settings').textContent = '지금 설정: 돌 ' + s.stoneCount + '개 · ' + (s.pickMode === 'both' ? '둘 다 고른다' : '진 사람만 고른다') + ' · 힘 ' + s.power.toFixed(2) + ' · 미끄러짐 ' + s.slide.toFixed(2) + ' · 튕김 ' + s.bounce.toFixed(2) + (s.trial ? ' · 시험 증강 섞음' : '');
   }
 
   function signature() {
@@ -779,8 +843,8 @@
     if (t.dataset.pick && m && m.phase === 'pick') {
       if (!canControl(m.pick.player)) return;
       var id = t.dataset.pick;
-      if (A.BY_ID[id].target === 'stone') {
-        ui.placing = id;
+      if (A.BY_ID[id].target === 'stone' || A.BY_ID[id].target === 'spot') {
+        ui.placing = id; // 판에서 돌이나 자리를 누르게 한다
       } else {
         submit({ type: 'pick', player: m.pick.player, id: id });
       }
@@ -1044,6 +1108,14 @@
       changed('pickMode');
     });
   });
+  document.querySelectorAll('#seg-trial button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      if (b.dataset.trial === '1') settings.trial = true;
+      else delete settings.trial;
+      settings = A.sanitizeSettings(settings);
+      changed('trial');
+    });
+  });
   $('set-default').addEventListener('click', function () {
     settings = A.sanitizeSettings(A.DEFAULT_SETTINGS);
     changed('all');
@@ -1068,7 +1140,7 @@
   function structuralDiff() {
     if (!ui.m || online()) return false;
     var s = ui.m.settings;
-    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && s.pickMode !== settings.pickMode);
+    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || !!s.trial !== !!settings.trial));
   }
 
   function fillSettings() {
@@ -1079,8 +1151,9 @@
     $('v-slide').textContent = settings.slide.toFixed(2);
     $('v-bounce').textContent = settings.bounce.toFixed(2);
     document.querySelectorAll('#seg-pick button').forEach(function (b) { b.classList.toggle('on', b.dataset.mode === settings.pickMode); });
+    document.querySelectorAll('#seg-trial button').forEach(function (b) { b.classList.toggle('on', (b.dataset.trial === '1') === !!settings.trial); });
     $('set-apply').style.display = structuralDiff() ? '' : 'none';
-    $('save-note').textContent = storageOk ? '돌 크기는 판 폭에 대한 돌 지름이다. 바꾼 값은 이 기기에 남는다. 방을 만들면 이 설정으로 경기를 한다.' : '이 브라우저는 값을 저장하지 못한다. 이번에만 쓴다.';
+    $('save-note').textContent = storageOk ? '돌 크기는 판 폭에 대한 돌 지름이다. 바꾼 값은 이 기기에 남는다.' : '이 브라우저는 값을 저장하지 못한다. 이번에만 쓴다.';
   }
 
   function openSettings() {
