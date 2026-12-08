@@ -49,6 +49,10 @@
     net: null, // { code, role, link, connecting }
     flip: false, // 백 쪽 화면은 판을 반 바퀴 돌려 그린다
     drag: null,
+    aim: null, // 타이밍 막대: 당겨 놓아 잡힌 조준 { stoneId, idx, owner, dx, dy, k, spec }
+    hold: null, // 치기를 누르고 있는 중 { src: 'pointer'|'key', pointerId, t0, from }
+    strike: null, // 막 친 결과 글 { text, color, until, pos, spec }
+    lastStrike: null, // 자동 조작 확인용(마지막 판정)
     placing: null,
     effects: [],
     resultShown: false,
@@ -138,6 +142,7 @@
         // 구멍(시험 증강): 누른 자리에 뚫는다. 돌과 너무 가까우면 다시 누르게 한다
         var r = submit({ type: 'pick', player: p, id: ui.placing, spot: { x: w.x, y: w.y } });
         if (r && r.ok) ui.placing = null;
+        else if (online() && ui.session && !ui.session.canAct()) toast('상대와 맞추는 중이다. 다시 누르세요', '#e0422f');
         else toast('돌이나 가장자리와 너무 가깝다. 다른 자리를 누르세요', '#e0422f');
         return;
       }
@@ -151,8 +156,12 @@
       return;
     }
     if (m.phase !== 'aim' || !canControl(m.turn)) return;
+    if (ui.hold) return; // 치기를 누르고 있는 중에는 판을 안 받는다
     var s = nearestStone(w, function (st) { return st.owner === m.turn && !st.clone; });
-    if (!s) return;
+    if (!s) {
+      if (ui.aim) clearAim(); // 빈 곳을 누르면 잡힌 조준이 풀린다
+      return;
+    }
     e.preventDefault();
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 없어도 된다 */ }
     ui.drag = { pointerId: e.pointerId, stoneId: s.id, sx: e.clientX, sy: e.clientY, fx: w.x, fy: w.y, armed: false, t0: performance.now() };
@@ -199,9 +208,92 @@
     if (!d.armed && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > ARM_MOVE_PX) d.armed = true;
     var aim = aimOf(d);
     endDrag();
-    if (aim.cancel || !m || m.phase !== 'aim') return;
+    if (aim.cancel || !m || m.phase !== 'aim') return; // 취소면 전에 잡은 조준(있으면)이 그대로 남는다
+    var spec = A.barSpec(m, aim.s.owner, aim.k);
+    if (spec) {
+      // 타이밍 막대: 아직 안 나간다. 방향과 세기를 잡아 두고 치기 단추(또는 스페이스)를 기다린다
+      ui.aim = { stoneId: aim.s.id, idx: aim.s.idx, owner: aim.s.owner, dx: aim.dx, dy: aim.dy, k: aim.k, spec: spec };
+      ui.hold = null;
+      return;
+    }
     var r = submit({ type: 'flick', player: m.turn, stone: aim.s.idx, dx: aim.dx, dy: aim.dy, strength: aim.k });
     if (online() && (!r || !r.ok)) toast('상대와 맞추는 중이라 못 쳤다. 다시 당기세요', '#e0422f');
+  }
+
+  // ---------- 타이밍 막대 ----------
+  function clearAim() {
+    ui.aim = null;
+    ui.hold = null;
+  }
+  // 치기 단추나 스페이스를 누르기 시작했다. 표시는 막대의 한쪽 끝(매번 무작위)에서 출발한다
+  function startHold(src, pointerId) {
+    if (!ui.aim || ui.hold || !ui.m || ui.m.phase !== 'aim' || !canControl(ui.m.turn)) return false;
+    ui.hold = { src: src, pointerId: pointerId, t0: performance.now(), from: Math.random() < 0.5 ? 0 : 1 };
+    return true;
+  }
+  // 누르는 중에 취소되면 판정 없이 조준 상태로 돌아간다
+  function cancelHold() { ui.hold = null; }
+  // 떼는 순간의 자리로 판정하고 바로 친다. 틀어짐 굴림은 이 기기의 Math.random(경기 씨앗 난수를 안 쓴다)
+  function releaseHold() {
+    var h = ui.hold;
+    var a = ui.aim;
+    ui.hold = null;
+    var m = ui.m;
+    if (!h || !a || !m || m.phase !== 'aim') return;
+    var now = performance.now();
+    var pos = A.barPos((now - h.t0) / 1000, a.spec.period, h.from);
+    var j = A.judgeBar(pos, a.spec, Math.random);
+    // 화면에서 표시가 벗어난 쪽(왼쪽/오른쪽)으로 휜다. 화면 아래로 가는 샷(한 기기에서 백)은 시계·반시계가 거꾸로다
+    var screenDy = ui.flip ? -a.dy : a.dy;
+    var dir = A.turnDir(a.dx, a.dy, screenDy > 0 ? -j.deg : j.deg);
+    var st = m.stones[a.stoneId];
+    var r = submit({ type: 'flick', player: m.turn, stone: a.idx, dx: dir.dx, dy: dir.dy, strength: a.k });
+    if (!r || !r.ok) {
+      if (online()) toast('상대와 맞추는 중이라 못 쳤다. 다시 눌러 주세요', '#e0422f');
+      return; // 조준은 그대로 둔다
+    }
+    ui.aim = null;
+    var text, color;
+    if (j.off === 0) { text = '정확'; color = '#4cd964'; }
+    else if (j.missed && j.deg !== 0) { text = '삐끗 · ' + (j.deg < 0 ? '왼쪽' : '오른쪽') + ' ' + Math.round(Math.abs(j.deg)) + '°'; color = '#ff4d3a'; }
+    else { text = '아슬아슬 · 그대로'; color = '#ffcc33'; }
+    ui.strike = { text: text, color: color, until: now + 700, pos: pos, spec: a.spec };
+    ui.lastStrike = { pos: pos, off: j.off, missed: j.missed, deg: j.deg, intended: { dx: a.dx, dy: a.dy }, actual: dir, text: text };
+    if (st) effect('strikeDir', { x: st.x, y: st.y, r: st.r, ix: a.dx, iy: a.dy, ax: dir.dx, ay: dir.dy, turned: j.deg !== 0, dur: 1200 });
+  }
+
+  // 막대와 치기 단추를 화면에 맞춘다(프레임마다)
+  var strikeShown = { show: null, zone: null, pos: null, text: null, holding: null };
+  function syncStrike(now) {
+    if (ui.strike && now >= ui.strike.until) ui.strike = null;
+    var show = !!ui.aim || !!ui.strike;
+    if (strikeShown.show !== show) { $('strike-panel').classList.toggle('show', show); strikeShown.show = show; }
+    if (!show) return;
+    var spec = ui.aim ? ui.aim.spec : ui.strike.spec;
+    var zoneKey = spec.zone.toFixed(4);
+    if (strikeShown.zone !== zoneKey) {
+      var zl = $('strike-zone');
+      zl.style.width = spec.zone * 100 + '%';
+      zl.style.left = (0.5 - spec.zone / 2) * 100 + '%';
+      strikeShown.zone = zoneKey;
+    }
+    var pos = null;
+    if (ui.hold && ui.aim) pos = A.barPos((now - ui.hold.t0) / 1000, spec.period, ui.hold.from);
+    else if (ui.strike) pos = ui.strike.pos;
+    var mk = $('strike-marker');
+    if (pos === null) { if (strikeShown.pos !== 'none') { mk.style.display = 'none'; strikeShown.pos = 'none'; } }
+    else { mk.style.display = ''; mk.style.left = pos * 100 + '%'; strikeShown.pos = pos; }
+    var text = ui.strike ? ui.strike.text : ui.hold ? '가운데 칸에서 떼기' : '치기를 누르고 있다가 가운데 칸에서 떼기';
+    if (strikeShown.text !== text) {
+      var hint = $('strike-hint');
+      hint.textContent = text;
+      hint.classList.toggle('result', !!ui.strike);
+      hint.style.setProperty('--c', ui.strike ? ui.strike.color : '');
+      strikeShown.text = text;
+    }
+    var holding = !!ui.hold;
+    if (strikeShown.holding !== holding) { $('strike-btn').classList.toggle('holding', holding); strikeShown.holding = holding; }
+    $('strike-btn').disabled = !ui.aim;
   }
 
   function onCancel(e) {
@@ -212,6 +304,48 @@
   canvas.addEventListener('pointermove', onMove);
   canvas.addEventListener('pointerup', onUp);
   canvas.addEventListener('pointercancel', onCancel);
+
+  // 치기 단추: 누르고 있는 동안 표시가 오가고, 떼는 순간 친다. 누른 채 손가락이 밖으로 나가도 떼는 순간을 잡는다
+  var strikeBtn = $('strike-btn');
+  strikeBtn.addEventListener('pointerdown', function (e) {
+    e.preventDefault();
+    if (!startHold('pointer', e.pointerId)) return;
+    try { strikeBtn.setPointerCapture(e.pointerId); } catch (err) { /* 없어도 된다 */ }
+  });
+  function heldBy(e) { return ui.hold && ui.hold.src === 'pointer' && ui.hold.pointerId === e.pointerId; }
+  strikeBtn.addEventListener('pointerup', function (e) { if (heldBy(e)) { e.preventDefault(); releaseHold(); } });
+  strikeBtn.addEventListener('pointercancel', function (e) { if (heldBy(e)) cancelHold(); });
+  strikeBtn.addEventListener('lostpointercapture', function (e) { if (heldBy(e)) cancelHold(); });
+  strikeBtn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  // 스페이스: 누르고 있는 동안 표시가 오가고, 떼면 친다. 반복 입력은 무시한다. Esc 는 잡힌 조준을 푼다.
+  // 글자 넣는 칸에 초점이 있으면 가로채지 않는다. 게임 화면에서는 스페이스로 페이지가 내려가지 않게 한다
+  function typingIn(el) {
+    if (!el || !el.tagName) return false;
+    var tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+  }
+  function isSpace(e) { return e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar'; }
+  document.addEventListener('keydown', function (e) {
+    if (typingIn(e.target)) return;
+    if (e.key === 'Escape' || e.key === 'Esc') {
+      if (ui.aim) { clearAim(); e.preventDefault(); }
+      return;
+    }
+    if (!isSpace(e)) return;
+    if (!ui.aim && !ui.hold) {
+      if (ui.screen !== 'title' && (e.target === document.body || e.target === canvas || e.target === document.documentElement)) e.preventDefault();
+      return;
+    }
+    e.preventDefault();
+    if (e.repeat || ui.hold) return;
+    startHold('key');
+  });
+  document.addEventListener('keyup', function (e) {
+    if (!isSpace(e) || typingIn(e.target)) return;
+    if (ui.hold && ui.hold.src === 'key') { e.preventDefault(); releaseHold(); }
+  });
+  window.addEventListener('blur', function () { if (ui.hold && ui.hold.src === 'key') cancelHold(); });
 
   // ---------- 알림과 효과 ----------
   function toast(text, color) {
@@ -557,10 +691,16 @@
       g.restore();
       return;
     }
-    var dx = aim.dx;
-    var dy = aim.dy;
-    var len = 30 + aim.k * 190 * Math.min(s.flick, 1.6);
-    var color = 'hsl(' + Math.round(120 - 120 * aim.k) + ', 85%, 55%)';
+    var color = drawArrow(s, aim.dx, aim.dy, aim.k, now);
+    label(Math.round(aim.k * 100) + '%', d.fx, d.fy + up * 24 * u, color);
+    g.restore();
+  }
+
+  // 돌 s 에서 (dx, dy) 쪽으로 세기 k 의 화살표. 화살표 색을 돌려준다
+  function drawArrow(s, dx, dy, k, now) {
+    var u = 1 / L.scale;
+    var len = 30 + k * 190 * Math.min(s.flick, 1.6);
+    var color = 'hsl(' + Math.round(120 - 120 * k) + ', 85%, 55%)';
     var x0 = s.x + dx * (s.r + 4);
     var y0 = s.y + dy * (s.r + 4);
     var x1 = x0 + dx * len;
@@ -585,7 +725,20 @@
       var pulse = 0.5 + 0.5 * Math.sin(now / 120);
       ring(s.x, s.y, s.r + 10, 'rgba(224,66,47,' + (0.5 + 0.5 * pulse) + ')', 3 * u, [5 * u, 4 * u]);
     }
-    label(Math.round(aim.k * 100) + '%', d.fx, d.fy + up * 24 * u, color);
+    return color;
+  }
+
+  // 타이밍 막대: 잡힌 조준. 놓은 뒤에도 방향 선이 판에 그대로 남는다
+  function drawLocked(now) {
+    var a = ui.aim;
+    var s = ui.m.stones[a.stoneId];
+    if (!s || !s.alive) return;
+    var u = 1 / L.scale;
+    g.save();
+    var color = drawArrow(s, a.dx, a.dy, a.k, now);
+    var pulse = 0.5 + 0.5 * Math.sin(now / 180);
+    ring(s.x, s.y, s.r + 11, 'rgba(255,255,255,' + (0.35 + 0.45 * pulse) + ')', 2 * u, [5 * u, 4 * u]);
+    label(Math.round(a.k * 100) + '% · 조준', s.x - a.dx * (s.r + 24 * u), s.y - a.dy * (s.r + 24 * u), color);
     g.restore();
   }
 
@@ -646,6 +799,28 @@
         g.arc(f.x, f.y, f.r * (0.4 + 0.6 * t), 0, Math.PI * 2);
         g.fill();
         g.restore();
+      } else if (f.kind === 'strikeDir') {
+        g.save();
+        g.globalAlpha = t < 0.6 ? 1 : (1 - t) / 0.4;
+        g.lineCap = 'round';
+        var len2 = 240;
+        if (f.turned) {
+          g.setLineDash([7 * u, 6 * u]);
+          g.strokeStyle = 'rgba(255,255,255,0.85)';
+          g.lineWidth = 2.5 * u;
+          g.beginPath();
+          g.moveTo(f.x + f.ix * f.r, f.y + f.iy * f.r);
+          g.lineTo(f.x + f.ix * len2, f.y + f.iy * len2);
+          g.stroke();
+          g.setLineDash([]);
+        }
+        g.strokeStyle = f.turned ? '#ff4d3a' : '#4cd964';
+        g.lineWidth = 4 * u;
+        g.beginPath();
+        g.moveTo(f.x + f.ax * f.r, f.y + f.ay * f.r);
+        g.lineTo(f.x + f.ax * len2, f.y + f.ay * len2);
+        g.stroke();
+        g.restore();
       } else if (f.kind === 'pillarHit') {
         ring(f.x, f.y, (6 + 26 * t) * u, 'rgba(120, 220, 255,' + (1 - t) + ')', 4 * u);
       } else if (f.kind === 'name') {
@@ -697,6 +872,7 @@
     m.stones.forEach(function (s) { if (s.alive) drawStone(s); });
     drawEffects(now);
     if (ui.drag && m.phase === 'aim') drawAim(now);
+    else if (ui.aim && m.phase === 'aim') drawLocked(now);
     g.restore();
   }
 
@@ -1053,6 +1229,8 @@
 
   function resetView() {
     endDrag();
+    clearAim();
+    ui.strike = null;
     ui.placing = null;
     ui.effects = [];
     ui.resultShown = false;
@@ -1310,6 +1488,20 @@
       changed('wobble');
     });
   });
+  document.querySelectorAll('#seg-aim button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.aimMode = b.dataset.aim;
+      settings = A.sanitizeSettings(settings);
+      changed('aimMode');
+    });
+  });
+  document.querySelectorAll('#seg-miss button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.miss = b.dataset.miss;
+      settings = A.sanitizeSettings(settings);
+      changed('miss');
+    });
+  });
   document.querySelectorAll('#seg-pool button').forEach(function (b) {
     b.addEventListener('click', function () {
       settings.pool = b.dataset.pool;
@@ -1333,7 +1525,10 @@
 
   function changed() {
     saveSettings();
-    if (ui.m && !online()) A.setFeel(ui.m, settings);
+    if (ui.m && !online()) {
+      A.setFeel(ui.m, settings); // 치는 법·빗나감·흔들림도 한 기기 경기에서는 바로 바뀐다
+      clearAim();
+    }
     fillSettings();
     ui.sig = '';
   }
@@ -1341,7 +1536,7 @@
   function structuralDiff() {
     if (!ui.m || online()) return false;
     var s = ui.m.settings;
-    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry || s.wobble !== settings.wobble));
+    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry));
   }
 
   function fillSettings() {
@@ -1356,6 +1551,9 @@
     document.querySelectorAll('#seg-pool button').forEach(function (b) { b.classList.toggle('on', b.dataset.pool === settings.pool); });
     document.querySelectorAll('#seg-carry button').forEach(function (b) { b.classList.toggle('on', b.dataset.carry === settings.carry); });
     document.querySelectorAll('#seg-wobble button').forEach(function (b) { b.classList.toggle('on', b.dataset.wobble === settings.wobble); });
+    document.querySelectorAll('#seg-aim button').forEach(function (b) { b.classList.toggle('on', b.dataset.aim === settings.aimMode); });
+    document.querySelectorAll('#seg-miss button').forEach(function (b) { b.classList.toggle('on', b.dataset.miss === settings.miss); });
+    $('row-miss').style.display = settings.aimMode === 'bar' ? '' : 'none';
     $('set-apply').style.display = structuralDiff() ? '' : 'none';
     $('save-note').textContent = storageOk ? '돌 크기는 판 폭에 대한 돌 지름이다. 바꾼 값은 이 기기에 남는다.' : '이 브라우저는 값을 저장하지 못한다. 이번에만 쓴다.';
   }
@@ -1382,6 +1580,11 @@
     if (ui.placing && (!ui.m || ui.m.phase !== 'pick' || !canControl(ui.m.pick.player))) ui.placing = null;
     // 당기는 중에는 차례가 정말 바뀌었을 때만 놓친다. 통신이 잠깐 상태를 맞추는 동안(칠 수 없는 한두 프레임)에는 그대로 둔다
     if (ui.drag && (!ui.m || ui.m.phase !== 'aim' || (online() && !(ui.session && ui.session.me === ui.m.turn)))) endDrag();
+    if (ui.aim) {
+      var ast = ui.m && ui.m.stones[ui.aim.stoneId];
+      if (!ui.m || ui.m.phase !== 'aim' || ui.m.turn !== ui.aim.owner || !ast || !ast.alive || ast.owner !== ui.aim.owner || (online() && !(ui.session && ui.session.me === ui.m.turn))) clearAim();
+    }
+    syncStrike(now);
     watchResult();
     syncDom();
     draw(now);

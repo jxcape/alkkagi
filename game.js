@@ -60,6 +60,7 @@
     bounce: { min: 0.3, max: 1, step: 0.05 }
   };
   var FEEL_KEYS = ['power', 'slide', 'bounce'];
+  var AIM_KEYS = ['aimMode', 'miss', 'wobble']; // 치는 법: 화면만 쓰므로 한 기기 경기 중에도 바로 바뀐다
 
   // 증강 시험판에서 돌에 붙는 증강을 붙일 흑 돌 자리(돌 수에 맞춰 줄인다)
   var SANDBOX_STONE = { heavy: 1, feather: 3, rubber: 4, king: 0 };
@@ -91,6 +92,9 @@
     s.carry = src.carry === 'match' ? 'match' : 'round';
     // 흔들리는 화살표: 없음 / 약 / 중(기본) / 강. 화면(ui.js)이 쓰고, 치는 쪽 기기에서 방향이 정해진다
     s.wobble = WOBBLES.indexOf(src.wobble) >= 0 ? src.wobble : 'mid';
+    // 치는 법: 타이밍 막대(기본, 12/8 15시 45분) / 흔들리는 화살표. 빗나감: 확률로(기본) / 벗어난 만큼. 둘 다 화면이 쓴다
+    s.aimMode = src.aimMode === 'wobble' ? 'wobble' : 'bar';
+    s.miss = src.miss === 'scale' ? 'scale' : 'chance';
     // 증강 묶음: 전부(기본, 열다섯) / 견본 다섯. 예전 설정의 trial 칸은 이제 쓰지 않는다
     s.pool = src.pool === 'sample' ? 'sample' : 'all';
     return s;
@@ -103,6 +107,7 @@
 
   // 당기는 동안의 흔들림(라디안). 세기 k(0~1)가 클수록 크게, 침착을 가졌으면 줄어든다. t 는 당기기 시작한 뒤 초
   function wobbleAngle(m, p, k, t) {
+    if (aimModeOf(m) === 'bar') return 0; // 타이밍 막대에서는 당기는 동안 흔들리지 않는다
     var deg = WOBBLE_DEG[m.settings.wobble || 'mid'] || 0;
     if (!deg) return 0;
     var mul = 1;
@@ -110,6 +115,71 @@
     var amp = (deg * Math.PI / 180) * Math.pow(Math.max(0, Math.min(1, k)), 1.5) * mul;
     return amp * Math.sin((2 * Math.PI * t) / WOBBLE_PERIOD);
   }
+
+  // ---------- 치는 법 "타이밍 막대" ----------
+  // 당겨 놓으면 조준이 잡히고, 치기 단추(또는 스페이스)를 누르는 동안 표시가 막대 위를 오간다. 떼는 자리로 판정한다.
+  // 판정은 치는 기기의 화면에서 끝내고 flick 에는 최종 방향만 담는다. 그래서 아래 함수들은 경기 상태를 바꾸지 않고,
+  // 틀어짐 굴림의 난수도 밖에서 받는다(경기 씨앗 난수를 쓰면 두 기기 상태가 어긋난다)
+  var AIM_MODES = ['bar', 'wobble'];
+  var BAR = {
+    zone: { low: 0.3, mid: 0.2, high: 0.12 }, // 가운데 칸 너비(막대 전체에 대한 몫)
+    maxDeg: { low: 8, mid: 14, high: 20 }, // 막대 끝에서 떼고 틀어졌을 때의 각
+    minDeg: 3, // 틀어졌는데 티가 안 나는 일이 없게(확률로일 때)
+    periodSoft: 1.4, // 살짝 당겼을 때 한 번 왔다 갔다 하는 초
+    periodHard: 0.6 // 꽉 당겼을 때
+  };
+  // 예전 판이 저장한 경기에는 aimMode 칸이 없다. 그 경기는 흔들리는 화살표로 잇는다
+  function aimModeOf(m) { return m.settings.aimMode || 'wobble'; }
+  // p 가 세기 k 로 조준했을 때의 막대. 흔들리는 화살표이거나 흔들림 "없음"이면 null(놓는 순간 나간다)
+  function barSpec(m, p, k) {
+    if (aimModeOf(m) !== 'bar') return null;
+    var lvl = m.settings.wobble || 'mid';
+    if (!BAR.zone[lvl]) return null;
+    var mul = 1;
+    m.owned[p].forEach(function (o) { var a = BY_ID[o.id]; if (a && a.aim && a.aim.zone) mul *= a.aim.zone; });
+    var kk = Math.max(0, Math.min(1, k));
+    return {
+      zone: Math.min(0.9, BAR.zone[lvl] * mul),
+      maxDeg: BAR.maxDeg[lvl],
+      minDeg: BAR.minDeg,
+      period: BAR.periodSoft + (BAR.periodHard - BAR.periodSoft) * kk,
+      miss: m.settings.miss === 'scale' ? 'scale' : 'chance'
+    };
+  }
+  // 누른 지 t 초 뒤 표시의 자리(0 왼쪽 끝 ~ 1 오른쪽 끝). from 0 이면 왼쪽 끝에서, 1 이면 오른쪽 끝에서 출발한다
+  function barPos(t, period, from) {
+    var f = t / period;
+    f -= Math.floor(f);
+    var tri = 1 - Math.abs(1 - 2 * f);
+    return from ? 1 - tri : tri;
+  }
+  // 떼는 자리 pos 의 판정. rnd 는 0~1 난수를 주는 함수(화면은 Math.random 을 넘긴다).
+  // off: 가운데 칸 가장자리 0 ~ 막대 끝 1. deg: 틀어지는 각(도). 음수면 화면에서 왼쪽(반시계), 양수면 오른쪽(시계)
+  function judgeBar(pos, spec, rnd) {
+    var d = pos - 0.5;
+    var half = spec.zone / 2;
+    var ad = Math.abs(d);
+    if (ad <= half) return { off: 0, missed: false, deg: 0 };
+    var off = Math.min(1, (ad - half) / (0.5 - half));
+    var side = d < 0 ? -1 : 1;
+    var deg;
+    var missed;
+    if (spec.miss === 'scale') {
+      deg = spec.maxDeg * off; // 확률 없이 늘 벗어난 만큼
+      missed = true;
+    } else {
+      missed = rnd() < off; // 틀어질 확률이 벗어난 정도만큼
+      deg = missed ? Math.max(spec.minDeg, spec.maxDeg * off) : 0;
+    }
+    return { off: off, missed: missed, deg: deg ? side * deg : 0 };
+  }
+  // 방향 (dx, dy)를 deg 만큼 돌린다. y 가 아래로 커지는 판 좌표라 양수가 화면에서 시계 방향이다(백 화면도 같다)
+  function turnDir(dx, dy, deg) {
+    var a = (deg * Math.PI) / 180;
+    var c = Math.cos(a), s = Math.sin(a);
+    return { dx: dx * c - dy * s, dy: dx * s + dy * c };
+  }
+
   function carryOf(m) { return m.settings.carry || 'match'; } // 예전 판의 경기는 경기 끝까지 넘겼다
 
   // 예전 판(a16f314까지)이 저장한 경기에는 pickWhen, pool 칸이 없다. 그 경기는 예전 규칙대로 잇는다
@@ -1170,7 +1240,7 @@
   // ---------- 그 밖에 ----------
 
   function setFeel(m, values) {
-    FEEL_KEYS.forEach(function (k) {
+    FEEL_KEYS.concat(AIM_KEYS).forEach(function (k) {
       if (values && values[k] !== undefined) {
         var tmp = {};
         tmp[k] = values[k];
@@ -1210,7 +1280,7 @@
 
   return {
     // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
-    BUILD: '2026-12-08c',
+    BUILD: '2026-12-08d',
     W: W,
     H: H,
     DT: DT,
@@ -1238,6 +1308,13 @@
     spotItems: spotItems,
     windOf: windOf,
     wobbleAngle: wobbleAngle,
+    aimModeOf: aimModeOf,
+    barSpec: barSpec,
+    barPos: barPos,
+    judgeBar: judgeBar,
+    turnDir: turnDir,
+    AIM_MODES: AIM_MODES,
+    BAR: BAR,
     WOBBLES: WOBBLES,
     tick: tick,
     runUntilStop: runUntilStop,

@@ -441,14 +441,14 @@
       id: 'calm',
       no: 42,
       name: '침착',
-      desc: '화살표가 덜 흔들린다.',
-      short: '당길 때 화살표가 절반만 흔들린다.',
+      desc: '방향이 덜 빗나간다. 흔들리는 화살표는 절반만 흔들리고, 타이밍 막대는 가운데 칸이 1.6배 넓다.',
+      short: '화살표가 절반만 흔들리고, 막대 가운데 칸이 넓다.',
       grade: 'silver',
       axis: 'attack',
       trial: true,
       target: 'player',
       color: '#5c6bc0',
-      aim: { wobble: 0.5 } // 흔들림 폭 배수(화면이 쓴다)
+      aim: { wobble: 0.5, zone: 1.6 } // 흔들림 폭 배수, 타이밍 막대 가운데 칸 배수(화면이 쓴다)
     }
   ];
 
