@@ -2,7 +2,7 @@
  * 증강 알까기 규칙과 물리. 화면 그리기는 ui.js 에 있고 이 파일은 DOM 을 쓰지 않는다.
  * 브라우저에서는 window.Alkkagi, node 에서는 require('./game.js') 로 쓴다.
  *
- * 좌표: 판은 가로 420, 세로 450 (바둑판 42:45). 0번 사람(흑)이 아래, 1번 사람(백)이 위.
+ * 좌표: 판은 가로 420, 세로 600 (12/8 4판에서 450 → 600. 휴대폰 세로 화면을 채운다). 0번 사람(흑)이 아래, 1번 사람(백)이 위.
  *
  * 사람이 하는 일은 모두 자료 한 덩어리(action)로 act(m, action) 에 넣는다.
  *   { type: 'flick',  player, stone, dx, dy, strength }  stone=자리 번호, (dx,dy)=나가는 방향, strength=0~1
@@ -29,7 +29,7 @@
   'use strict';
 
   var W = 420;
-  var H = 450;
+  var H = 600; // 12/8 4판: 450 → 600. 휴대폰 세로 화면을 더 채운다
   var DT = 1 / 240; // 물리 한 걸음(초)
   var C = {
     MAX_PULL: 125, // 돌 가운데에서 이만큼 당기면 힘이 꽉 찬다(판 단위, 폭 390 화면에서 약 110px). 화면 쪽이 쓴다
@@ -95,6 +95,8 @@
     // 치는 법: 타이밍 막대(기본, 12/8 15시 45분) / 흔들리는 화살표. 빗나감: 확률로(기본) / 벗어난 만큼. 둘 다 화면이 쓴다
     s.aimMode = src.aimMode === 'wobble' ? 'wobble' : 'bar';
     s.miss = src.miss === 'scale' ? 'scale' : 'chance';
+    // 선물: 바로 받기(기본, 12/8 16시 15분 오너) / 세 장에서 고르기 / 없음
+    s.gift = GIFT_MODES.indexOf(src.gift) >= 0 ? src.gift : 'instant';
     // 증강 묶음: 전부(기본, 열다섯) / 견본 다섯. 예전 설정의 trial 칸은 이제 쓰지 않는다
     s.pool = src.pool === 'sample' ? 'sample' : 'all';
     return s;
@@ -121,6 +123,7 @@
   // 판정은 치는 기기의 화면에서 끝내고 flick 에는 최종 방향만 담는다. 그래서 아래 함수들은 경기 상태를 바꾸지 않고,
   // 틀어짐 굴림의 난수도 밖에서 받는다(경기 씨앗 난수를 쓰면 두 기기 상태가 어긋난다)
   var AIM_MODES = ['bar', 'wobble'];
+  var GIFT_MODES = ['instant', 'pick', 'off'];
   var BAR = {
     zone: { low: 0.3, mid: 0.2, high: 0.12 }, // 가운데 칸 너비(막대 전체에 대한 몫)
     maxDeg: { low: 8, mid: 14, high: 20 }, // 막대 끝에서 떼고 틀어졌을 때의 각
@@ -326,11 +329,13 @@
     m.midPicks = 0; // 이번 판에 연 판 중간 고르기 수
     m.turnLoss = [false, false]; // 이번 차례에 돌을 잃었나
     m.killPicks = [0, 0]; // 이번 차례에 킬한 샷 수(킬하면 고른다)
+    m.giftPicks = [0, 0]; // 선물 "세 장에서 고르기": 차례가 끝나면 열 고르기 수
     m.turn = m.starter;
     m.shot = null;
     m.acc = 0;
     m.lastRound = null;
     layoutStones(m);
+    layoutGifts(m);
     var pickers = [];
     if (withPick === true) pickers = [m.starter, 1 - m.starter];
     else if (typeof withPick === 'number') pickers = [withPick];
@@ -372,8 +377,17 @@
     return true;
   }
 
-  // 판 중간 고르기를 열 사람들(차례가 끝났을 때 부른다). 다음에 칠 사람이 먼저 고른다
+  // 판 중간 고르기를 열 사람들(차례가 끝났을 때 부른다). 다음에 칠 사람이 먼저 고른다.
+  // 선물을 "세 장에서 고르기"로 받은 것은 그 뒤에 붙인다
   function midPickers(m) {
+    var out = midPickersWhen(m);
+    if (m.giftPicks) {
+      [m.turn, 1 - m.turn].forEach(function (p) { for (var i = 0; i < m.giftPicks[p]; i++) out.push(p); });
+      m.giftPicks = [0, 0];
+    }
+    return out;
+  }
+  function midPickersWhen(m) {
     var when = pickWhenOf(m);
     var order = [m.turn, 1 - m.turn];
     if (when === 'kill') {
@@ -447,6 +461,104 @@
     m.owned[p].push(entry);
     if (a.toggle) m.toggles[p][id] = !!a.toggle.default;
     applyStoneAugments(m);
+  }
+
+  // ---------- 선물 ----------
+  // 12/8 16시 15분 오너: "몇몇 선물같은? 오브젝트도 놔두고 거기갔을때 증강이나 뭐 효과받는식도 괜찮을듯".
+  // 판 위의 상자에 돌이 닿으면(누가 쳐서 닿았든) 그 돌의 주인이 받는다. 상자는 돌을 막지 않는다.
+  // 열린 상자는 사라지고, 차례가 GIFT.respawnTurns 번 넘어간 뒤 빈 자리에 새로 생긴다(씨앗 난수라 두 기기에서 같다)
+  var GIFT = { count: 3, r: 0.75, respawnTurns: 3, band: [0.3, 0.7] }; // r: 돌 반지름에 대한 배수. band: 새로 생기는 높이(판 세로의 몫)
+  function giftModeOf(m) { return m.settings.gift || 'off'; } // 예전 판이 저장한 경기(칸 없음)에는 선물이 없다
+  function giftRadius(m) { return GIFT.r * m.settings.stoneRadius; }
+  function giftFree(m, x, y) {
+    var gr = giftRadius(m);
+    if (x < gr + 6 || x > W - gr - 6 || y < gr + 6 || y > H - gr - 6) return false;
+    for (var i = 0; i < m.stones.length; i++) {
+      var st = m.stones[i];
+      if (st.alive && Math.hypot(st.x - x, st.y - y) < st.r + gr + 6) return false;
+    }
+    var items = spotItems(m) || [];
+    for (var j = 0; j < items.length; j++) if (Math.hypot(items[j].x - x, items[j].y - y) < items[j].r + gr + 4) return false;
+    var gifts = m.gifts || [];
+    for (var k = 0; k < gifts.length; k++) if (Math.hypot(gifts[k].x - x, gifts[k].y - y) < 2 * gr + 10) return false;
+    return true;
+  }
+  // 판 시작: 가운데 가로줄에 셋(두 사람에게서 같은 거리). 판에 놓인 것과 겹치면 그 상자는 옆으로 비킨다
+  function layoutGifts(m) {
+    m.gifts = [];
+    m.giftWait = [];
+    if (m.giftSeq === undefined) m.giftSeq = 0;
+    if (giftModeOf(m) === 'off' || m.mode !== 'match') return;
+    var xs = GIFT.count === 2 ? [0.3, 0.7] : [0.2, 0.5, 0.8];
+    xs.forEach(function (fx) {
+      for (var d = 0; d <= 4; d++) {
+        var y = H / 2 + (d % 2 ? 1 : -1) * Math.ceil(d / 2) * 40;
+        if (giftFree(m, W * fx, y)) { m.gifts.push({ id: ++m.giftSeq, x: W * fx, y: y }); return; }
+      }
+      m.giftWait.push(1);
+    });
+  }
+  function giftSpot(m) {
+    var gr = giftRadius(m);
+    for (var t = 0; t < 30; t++) {
+      var x = gr + 10 + rand(m) * (W - 2 * (gr + 10));
+      var y = H * (GIFT.band[0] + rand(m) * (GIFT.band[1] - GIFT.band[0]));
+      if (giftFree(m, x, y)) return { x: x, y: y };
+    }
+    return null;
+  }
+  // 차례가 넘어갈 때마다 부른다
+  function tickGifts(m) {
+    if (!m.giftWait || !m.giftWait.length) return;
+    for (var i = m.giftWait.length - 1; i >= 0; i--) {
+      m.giftWait[i]--;
+      if (m.giftWait[i] > 0) continue;
+      var spot = giftSpot(m);
+      if (!spot) { m.giftWait[i] = 1; continue; } // 빈 자리가 없으면 다음 차례에 다시
+      m.giftWait.splice(i, 1);
+      var g = { id: ++m.giftSeq, x: spot.x, y: spot.y };
+      m.gifts.push(g);
+      emit(m, { type: 'giftSpawn', x: g.x, y: g.y, giftId: g.id });
+    }
+  }
+  // 바로 받기로 줄 수 있는 것: 아직 안 가진 은 증강(없으면 다른 등급). 판에 놓는 것은 빼고, 돌 증강은 닿은 돌 자리가 비었을 때만
+  function giftCandidates(m, p, s) {
+    var slotFree = freeStoneSlots(m, p).indexOf(s.idx) >= 0;
+    var pool = poolFor(m, p).filter(function (id) {
+      var a = BY_ID[id];
+      return a.target !== 'spot' && (a.target !== 'stone' || slotFree);
+    });
+    var silver = pool.filter(function (id) { return BY_ID[id].grade === 'silver'; });
+    return silver.length ? silver : pool;
+  }
+  // 돌 s 가 i 번째 상자에 닿았다(물리 계산 도중)
+  function openGift(m, i, s) {
+    var g = m.gifts.splice(i, 1)[0];
+    m.giftWait.push(GIFT.respawnTurns);
+    var p = s.owner;
+    var id = null;
+    if (giftModeOf(m) === 'pick') {
+      m.giftPicks = m.giftPicks || [0, 0];
+      m.giftPicks[p]++;
+    } else {
+      var c = giftCandidates(m, p, s);
+      if (c.length) {
+        id = c[Math.floor(rand(m) * c.length)];
+        var a = BY_ID[id];
+        m.owned[p].push({ id: id, stone: a.target === 'stone' ? s.idx : null });
+        if (a.toggle) m.toggles[p][id] = !!a.toggle.default;
+        if (a.target === 'stone') {
+          // 닿은 그 돌에만 바로 붙인다(다른 돌의 무게는 건드리지 않는다)
+          s.mass = a.stone.mass;
+          s.flick = a.stone.flick;
+          s.aug = a.id;
+          if (a.stone.radius) s.r = m.settings.stoneRadius * a.stone.radius;
+          if (a.stone.bounceAdd) s.bounceAdd = a.stone.bounceAdd;
+        }
+      }
+    }
+    if (m.shot) m.shot.gifts = (m.shot.gifts || 0) + 1;
+    emit(m, { type: 'gift', x: g.x, y: g.y, player: p, id: id, stoneId: s.id, giftId: g.id, mode: giftModeOf(m) });
   }
 
   // 지금 돌 증강을 붙일 수 있는 자리: 비어 있고 그 돌이 판 위에 살아 있는 자리
@@ -981,6 +1093,20 @@
       }
     }
 
+    // 선물: 돌이 닿으면 열린다. 막지는 않는다
+    if (m.gifts && m.gifts.length) {
+      var gReach = giftRadius(m) * 0.8;
+      for (var gi = m.gifts.length - 1; gi >= 0; gi--) {
+        var gf = m.gifts[gi];
+        for (i = 0; i < stones.length; i++) {
+          s = stones[i];
+          if (!s.alive || s.pendingFall || s.clone) continue;
+          var gdx = s.x - gf.x, gdy = s.y - gf.y, gR = s.r + gReach;
+          if (gdx * gdx + gdy * gdy < gR * gR) { openGift(m, gi, s); break; }
+        }
+      }
+    }
+
     var holes = holesOf(m); // 구멍. 없으면 null
     for (i = 0; i < stones.length; i++) {
       s = stones[i];
@@ -1141,6 +1267,7 @@
       if (m.roundTurns) m.roundTurns[m.turn]++;
       m.turn = 1 - m.turn;
       m.turnMem[m.turn] = {};
+      tickGifts(m);
     }
     m.phase = 'aim';
     if (!extra && openPick(m, midPickers(m), true)) return;
@@ -1280,7 +1407,7 @@
 
   return {
     // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
-    BUILD: '2026-12-08d',
+    BUILD: '2026-12-08e',
     W: W,
     H: H,
     DT: DT,
@@ -1308,6 +1435,10 @@
     spotItems: spotItems,
     windOf: windOf,
     wobbleAngle: wobbleAngle,
+    GIFT: GIFT,
+    GIFT_MODES: GIFT_MODES,
+    giftRadius: giftRadius,
+    giftFree: giftFree,
     aimModeOf: aimModeOf,
     barSpec: barSpec,
     barPos: barPos,

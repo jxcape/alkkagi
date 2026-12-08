@@ -51,14 +51,14 @@
       id: 'heavy',
       no: 1,
       name: '만근추',
-      desc: '내 돌 하나가 두 배 무거워진다. 맞아도 덜 밀리지만, 같은 힘에 느리게 나간다.',
-      short: '돌 하나가 두 배 무겁다. 덜 밀리고, 느리게 나간다.', // 고르는 카드에 쓰는 짧은 글
+      desc: '내 돌 하나가 여섯 배 무거워진다. 맞아도 거의 안 밀리지만, 같은 힘에 아주 느리게 나간다.',
+      short: '돌 하나가 여섯 배 무겁다. 거의 안 밀리고, 아주 느리게 나간다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'silver',
       axis: 'survive',
       target: 'stone',
       color: '#b5651d',
       mark: '만',
-      stone: { mass: 2, flick: 1 }
+      stone: { mass: 6, flick: 1 } // 12/8 16시 15분 오너: "거의안움직이고 무거워야할듯". 나가는 빠르기는 기본 ÷ √6(약 0.41배)
     },
     {
       id: 'feather',
@@ -68,6 +68,7 @@
       short: '돌 하나가 절반 무게. 1.6배 빠르게 쏜다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'silver',
       axis: 'attack',
+      excluded: true, // 12/8 16시 15분 오너: "의미없는 증강 느낌". 선택지와 시험판에 안 나온다
       target: 'stone',
       color: '#2aa7c9',
       mark: '깃',
@@ -191,6 +192,7 @@
       grade: 'gold',
       axis: 'attack',
       trial: true,
+      excluded: true, // 12/8 16시 15분 오너: "의미없는 증강 느낌"
       target: 'player',
       color: '#00897b',
       value: { keep: 0.9 },
@@ -216,6 +218,7 @@
       grade: 'silver',
       axis: 'gamble',
       trial: true,
+      excluded: true, // 12/8 16시 15분 오너: "의미없는 증강 느낌"
       target: 'stone',
       color: '#f57c00',
       mark: '고',
@@ -240,7 +243,7 @@
       id: 'lastStand',
       no: 20,
       name: '배수진',
-      desc: '내 돌이 둘 이하로 남으면 남은 돌이 모두 만근추처럼 두 배 무거워진다.',
+      desc: '내 돌이 둘 이하로 남으면 남은 돌이 모두 두 배 무거워진다.',
       short: '내 돌이 둘 이하면 모두 두 배 무겁다.', // 고르는 카드에 쓰는 짧은 글
       grade: 'silver',
       axis: 'survive',
@@ -249,7 +252,7 @@
       color: '#6d4c41',
       value: { at: 2, mass: 2 },
       hooks: {
-        // 누가 치든 돌이 나가기 직전에 본다. 내 돌이 2개 이하면 무게 2배(만근추와 같은 무게). 이미 만근추면 그대로
+        // 누가 치든 돌이 나가기 직전에 본다. 내 돌이 2개 이하면 무게 2배. 이미 더 무거운 돌(만근추 6배)은 그대로
         beforeShot: function (ctx) {
           var v = ctx.aug.value;
           if (ctx.alive() > v.at) return;

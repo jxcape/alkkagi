@@ -50,8 +50,7 @@
   button[disabled] { opacity: 0.4; cursor: default; }
 
   #app {
-    height: 100%;
-    max-width: 520px;
+    height: 100%; /* 12/8 4판: 폭 제한을 뗐다. 컴퓨터에서는 판 둘레를 풍경이 채운다 */
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -69,6 +68,8 @@
   }
   header.top .title { flex: 1; text-align: center; font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   header.top button { min-height: 36px; padding: 4px 10px; font-size: 14px; }
+  header.top button.icon { min-width: 40px; padding: 4px 6px; font-size: 17px; }
+  header.top button.icon.off { opacity: 0.6; }
 
   .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
   #board { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
@@ -77,10 +78,12 @@
     position: absolute;
     left: 8px;
     right: 8px;
-    min-height: 58px;
-    padding: 6px 8px;
+    max-width: 560px;
+    margin: 0 auto;
+    min-height: 50px;
+    padding: 4px 8px;
     border-radius: 12px;
-    background: rgba(42, 48, 56, 0.92);
+    background: rgba(24, 34, 48, 0.78);
     border: 2px solid transparent;
     pointer-events: none;
     transition: border-color 0.2s, box-shadow 0.2s;
@@ -212,6 +215,8 @@
     position: absolute;
     left: 8px;
     right: 8px;
+    max-width: 560px;
+    margin: 0 auto;
     bottom: 8px;
     display: none;
     align-items: center;
@@ -340,6 +345,7 @@
     <div class="title" id="title">증강 알까기</div>
     <button id="btn-restart">다시 하기</button>
     <button id="btn-room" style="display:none">링크</button>
+    <button id="btn-sound" class="icon" aria-label="소리 끄기">🔊</button>
     <button id="btn-settings">설정</button>
   </header>
   <div class="stage" id="stage">
@@ -373,6 +379,7 @@
         <div class="set-row"><label for="s-stoneRadius">돌 크기</label><input type="range" id="s-stoneRadius"><span class="val" id="v-stoneRadius"></span></div>
         <div class="set-row col"><label>증강 고르는 때</label><div class="seg wide five" id="seg-when"><button data-when="kill">킬하면</button><button data-when="every3">3번마다</button><button data-when="every2">2번마다</button><button data-when="loss">돌 잃을 때</button><button data-when="start">판 시작만</button></div></div>
         <div class="set-row"><label>증강 넘기기</label><div class="seg" id="seg-carry"><button data-carry="round">판마다 새로</button><button data-carry="match">경기 끝까지</button></div></div>
+        <div class="set-row col"><label>선물(판 위 상자에 돌이 닿으면 그 돌의 주인이 받는다)</label><div class="seg wide" id="seg-gift"><button data-gift="instant">바로 받기</button><button data-gift="pick">세 장에서 고르기</button><button data-gift="off">없음</button></div></div>
         <div class="set-row col"><label>치는 법</label><div class="seg wide" id="seg-aim"><button data-aim="bar">타이밍 막대</button><button data-aim="wobble">흔들리는 화살표</button></div></div>
         <div class="set-row" id="row-miss"><label>빗나감</label><div class="seg" id="seg-miss"><button data-miss="chance">확률로</button><button data-miss="scale">벗어난 만큼</button></div></div>
         <div class="set-row col"><label>흔들림</label><div class="seg wide" id="seg-wobble"><button data-wobble="none">없음</button><button data-wobble="low">약</button><button data-wobble="mid">중</button><button data-wobble="high">강</button></div></div>
@@ -420,4 +427,5 @@
 <script src="net.js"></script>
 <script src="transport.js"></script>
 <script src="online.js"></script>
+<script src="look.js"></script>
 <script src="ui.js"></script>
