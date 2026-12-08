@@ -556,6 +556,93 @@
     g.restore();
   }
 
+  // 주사위(화면 좌표). roll 이 0 보다 크면 구르는 중이라 기울여 그린다
+  function drawDie(g, x, y, size, face, roll) {
+    g.save();
+    g.translate(x, y);
+    g.rotate(roll * 2.4);
+    var h = size / 2;
+    g.fillStyle = 'rgba(0,0,0,0.35)';
+    g.fillRect(-h + 4, -h + 6, size, size);
+    g.fillStyle = '#fffaf0';
+    g.strokeStyle = '#4a148c';
+    g.lineWidth = 3;
+    g.beginPath();
+    var r = size * 0.18;
+    g.moveTo(-h + r, -h);
+    g.arcTo(h, -h, h, h, r);
+    g.arcTo(h, h, -h, h, r);
+    g.arcTo(-h, h, -h, -h, r);
+    g.arcTo(-h, -h, h, -h, r);
+    g.closePath();
+    g.fill();
+    g.stroke();
+    var q = size * 0.27;
+    var spots = { 1: [[0, 0]], 2: [[-q, -q], [q, q]], 3: [[-q, -q], [0, 0], [q, q]], 4: [[-q, -q], [q, -q], [-q, q], [q, q]], 5: [[-q, -q], [q, -q], [0, 0], [-q, q], [q, q]], 6: [[-q, -q], [q, -q], [-q, 0], [q, 0], [-q, q], [q, q]] }[face] || [];
+    g.fillStyle = face === 1 ? '#c62828' : '#4a148c';
+    spots.forEach(function (sp) {
+      g.beginPath();
+      g.arc(sp[0], sp[1], size * (face === 1 ? 0.13 : 0.085), 0, Math.PI * 2);
+      g.fill();
+    });
+    g.restore();
+  }
+
+  // 울타리(판 좌표): 내 쪽 가장자리를 따라 말뚝과 가로대. hits 가 1이면 금이 가고 한쪽이 기운다
+  function drawFence(g, W, edgeY, bottom, hits, u) {
+    var dir = bottom ? -1 : 1; // 판 안쪽
+    var y0 = edgeY + dir * 4;
+    g.save();
+    g.strokeStyle = hits ? '#a1887f' : '#6d4c41';
+    g.lineWidth = 5;
+    g.lineCap = 'round';
+    for (var k = 0; k < 2; k++) {
+      g.beginPath();
+      g.moveTo(6, y0 + dir * (6 + k * 9));
+      g.lineTo(W - 6, y0 + dir * (6 + k * 9));
+      g.stroke();
+    }
+    g.fillStyle = hits ? '#bcaaa4' : '#8d6e63';
+    g.strokeStyle = '#3e2723';
+    g.lineWidth = 1.5 * u;
+    for (var x = 12; x < W - 6; x += 28) {
+      var tilt = hits && (x / 28) % 3 < 1 ? 3 : 0;
+      g.beginPath();
+      g.rect(x - 4, Math.min(y0, y0 + dir * 22) - tilt, 8, 22);
+      g.fill();
+      g.stroke();
+    }
+    if (hits) {
+      g.strokeStyle = 'rgba(255, 82, 82, 0.9)';
+      g.lineWidth = 2.5 * u;
+      for (var cx = 40; cx < W; cx += 110) {
+        g.beginPath();
+        g.moveTo(cx, y0 + dir * 4);
+        g.lineTo(cx + 8, y0 + dir * 12);
+        g.lineTo(cx - 4, y0 + dir * 20);
+        g.stroke();
+      }
+    }
+    g.restore();
+  }
+
+  // 판 덤으로 깎인 가장자리(판 좌표): 어두운 물 띠와 깨진 금
+  function drawCutEdge(g, W, y, h, bottom, u, now) {
+    g.save();
+    var gr = g.createLinearGradient(0, bottom ? y : y + h, 0, bottom ? y + h : y);
+    gr.addColorStop(0, 'rgba(14, 49, 80, 0.55)');
+    gr.addColorStop(1, 'rgba(8, 33, 58, 0.92)');
+    g.fillStyle = gr;
+    g.fillRect(0, y, W, h);
+    var edge = bottom ? y : y + h;
+    g.strokeStyle = 'rgba(235, 248, 255, ' + (0.6 + 0.3 * Math.sin(now / 250)) + ')';
+    g.lineWidth = 2.5 * u;
+    g.beginPath();
+    for (var x = 0; x <= W; x += 14) g.lineTo(x, edge + ((x / 14) % 2 ? 3 : -3));
+    g.stroke();
+    g.restore();
+  }
+
   // 선물 상자(판 좌표, 화면 방향으로 세운다)
   var GIFT_COLORS = [['#e53935', '#ffd54f'], ['#2e7d32', '#ffffff'], ['#1e88e5', '#ffd54f'], ['#8e24aa', '#ffffff']];
   function drawGift(g, gf, r, u, now, ang) {
@@ -669,6 +756,14 @@
         } else if (kind === 'mine') {
           burst(0.5, 0.8, 300, 0.6, 0, 'lowpass');
           tone('sine', 120, 40, 0.4, 0.6);
+        } else if (kind === 'dice') {
+          // 주사위 구르는 소리: 짧은 딱딱이 여럿
+          for (var di = 0; di < 6; di++) burst(0.03, 0.35, 2600 + di * 300, 4, di * 0.05, 'bandpass');
+          tone('triangle', 700, 900, 0.08, 0.15, 0.32);
+        } else if (kind === 'synergy') {
+          // 덤이 켜지는 소리: 밝은 화음이 올라간다
+          [523, 659, 784, 1047].forEach(function (f, i) { tone('sine', f, f, 0.35, 0.22, i * 0.06); });
+          tone('triangle', 1568, 2093, 0.3, 0.12, 0.24);
         } else if (kind === 'thud') {
           // 무거운 돌을 맞힌 소리: 낮고 둔한 쿵
           tone('sine', 110, 42, 0.32, 0.7 * k);
@@ -710,6 +805,9 @@
     drawTreeTop: drawTreeTop,
     drawFireBauble: drawFireBauble,
     drawGift: drawGift,
+    drawDie: drawDie,
+    drawFence: drawFence,
+    drawCutEdge: drawCutEdge,
     star: star,
     sound: sound
   };

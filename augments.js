@@ -348,6 +348,7 @@
       trial: true,
       target: 'spot', // 고른 뒤 판에서 자리를 누른다
       spotKind: 'hole',
+      placeVerb: '뚫을',
       color: '#5d4037',
       mark: '구',
       value: { r: 1.1 } // 구멍 반지름은 돌 반지름의 1.1배. 돌 가운데가 구멍 안에 들어가면 떨어진다
@@ -452,6 +453,97 @@
       target: 'player',
       color: '#5c6bc0',
       aim: { wobble: 0.5, zone: 1.6 } // 흔들림 폭 배수, 타이밍 막대 가운데 칸 배수(화면이 쓴다)
+    },
+
+    // ---------- 12/8 5판 뒷부분: 새 증강 다섯(Liz가 임시로 고름, 오너가 고르면 바꾼다). 설정 "새 증강: 빼기"면 묶음에서 빠진다 ----------
+    {
+      id: 'dice',
+      no: 38,
+      name: '주사위',
+      desc: '내 차례가 시작될 때 주사위가 구른다. 그 차례의 힘이 눈에 따라 바뀐다: 1 ×0.5, 2 ×0.75, 3 ×1, 4 ×1.5, 5 ×2, 6 ×3. 눈을 보고 겨냥한다.',
+      short: '내 차례마다 주사위. 힘이 0.5배~3배.',
+      grade: 'silver',
+      axis: 'gamble',
+      newSet: true,
+      target: 'player',
+      color: '#8e24aa',
+      value: { mul: [0.5, 0.75, 1, 1.5, 2, 3] }, // 눈 1~6의 힘 배수
+      hooks: {
+        status: function (ctx) {
+          var d = ctx.match.dice;
+          return d && d.player === ctx.player ? '눈 ' + d.face + ' · 힘 ×' + d.mul : '';
+        }
+      }
+    },
+    {
+      id: 'revenge',
+      no: 36,
+      name: '앙갚음',
+      desc: '내 돌이 떨어질 때마다 다음 한 방이 1.5배씩 세진다(네 번까지 쌓인다). 한 번 치면 사라진다.',
+      short: '내 돌이 떨어질 때마다 다음 한 방이 1.5배씩.',
+      grade: 'silver',
+      axis: 'gamble',
+      newSet: true,
+      target: 'player',
+      color: '#c62828',
+      value: { mul: 1.5, max: 4 },
+      hooks: {
+        status: function (ctx) {
+          var n = (ctx.match.revenge || [0, 0])[ctx.player] || 0;
+          return n ? '다음 한 방 ×' + Math.round(Math.pow(1.5, n) * 100) / 100 : '쌓인 것 없음';
+        }
+      }
+    },
+    {
+      id: 'bet',
+      no: 49,
+      name: '판돈',
+      desc: '치기 전에 "걸기"를 켤 수 있다. 걸면 타이밍 막대가 훨씬 어렵다(가운데 칸이 좁고 빠르다). 그 한 방으로 상대 돌을 떨어뜨리면 증강을 둘 고르고, 못 하면 가진 증강 하나를 잃는다(판돈 말고 다른 것부터).',
+      short: '걸고 치면: 킬하면 증강 둘, 못 하면 하나 잃는다.',
+      grade: 'gold',
+      axis: 'gamble',
+      newSet: true,
+      target: 'player',
+      color: '#f9a825',
+      toggle: { label: '걸기', default: false },
+      value: { zone: 0.45, period: 0.6, wobble: 2 }, // 걸었을 때 가운데 칸 배수, 한 번 왔다 갔다 하는 시간 배수, 흔들리는 화살표 폭 배수
+      hooks: {
+        status: function (ctx) { return ctx.toggleOn ? '걸었다' : ''; }
+      }
+    },
+    {
+      id: 'reinforce',
+      no: 19,
+      name: '지원군',
+      desc: '고르면 내 쪽 절반의 원하는 자리에 내 돌 하나를 더 놓는다.',
+      short: '내 쪽 절반에 돌 하나를 더 놓는다.',
+      grade: 'gold',
+      axis: 'survive',
+      newSet: true,
+      target: 'spot',
+      spotKind: 'reinforce',
+      placeVerb: '놓을',
+      color: '#43a047',
+      value: { r: 1 } // 놓는 돌의 반지름(돌 반지름 배)
+    },
+    {
+      id: 'fence',
+      no: 15,
+      name: '울타리',
+      desc: '판마다 내 쪽 가장자리에 벽이 선다. 닿은 돌은 빠지지 않고 튕겨 나온다. 두 번 맞으면 부서진다.',
+      short: '내 쪽 가장자리에 벽. 두 번 막는다.',
+      grade: 'gold',
+      axis: 'survive',
+      newSet: true,
+      target: 'player',
+      color: '#8d6e63',
+      value: { hits: 2, bounce: 0.85 },
+      hooks: {
+        status: function (ctx) {
+          var h = ctx.roundMem.hits || 0;
+          return h >= 2 ? '이번 판 부서짐' : '남은 막이 ' + (2 - h);
+        }
+      }
     }
   ];
 

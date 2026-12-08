@@ -300,7 +300,10 @@
     var show = !!ui.aim || !!ui.strike;
     if (strikeShown.show !== show) { $('strike-panel').classList.toggle('show', show); strikeShown.show = show; }
     if (!show) return;
+    if (ui.aim && ui.m) ui.aim.spec = A.barSpec(ui.m, ui.aim.owner, ui.aim.k) || ui.aim.spec; // 걸기를 켜고 끄면 바로 막대가 바뀐다
     var spec = ui.aim ? ui.aim.spec : ui.strike.spec;
+    var betNow = !!(ui.aim && spec.bet);
+    if (strikeShown.bet !== betNow) { $('strike-panel').classList.toggle('bet', betNow); strikeShown.bet = betNow; }
     var zoneKey = spec.zone.toFixed(4);
     if (strikeShown.zone !== zoneKey) {
       var zl = $('strike-zone');
@@ -314,7 +317,7 @@
     var mk = $('strike-marker');
     if (pos === null) { if (strikeShown.pos !== 'none') { mk.style.display = 'none'; strikeShown.pos = 'none'; } }
     else { mk.style.display = ''; mk.style.left = pos * 100 + '%'; strikeShown.pos = pos; }
-    var text = ui.strike ? ui.strike.text : ui.hold ? '가운데 칸에서 떼기' : '치기를 누르고 있다가 가운데 칸에서 떼기';
+    var text = ui.strike ? ui.strike.text : betNow ? '판돈! 킬하면 증강 둘, 못 하면 하나 잃는다' : ui.hold ? '가운데 칸에서 떼기' : '치기를 누르고 있다가 가운데 칸에서 떼기';
     if (strikeShown.text !== text) {
       var hint = $('strike-hint');
       hint.textContent = text;
@@ -498,6 +501,42 @@
           SOUND.play('gift');
           break;
         }
+        case 'dice':
+          bigText('힘 ×' + e.mul, '#e1bee7', NAMES[e.player] + ' 주사위 ' + e.face, 1300, e.face);
+          SOUND.play('dice');
+          break;
+        case 'revenge':
+          later.push([NAMES[e.player] + ' 앙갚음 · 다음 한 방 ×' + Math.round(Math.pow(1.5, e.stack) * 100) / 100, '#ef5350']);
+          break;
+        case 'betWon':
+          bigText('판돈 땄다!', '#ffd54f', NAMES[e.player] + ' · 증강 둘을 고른다', 1500);
+          SOUND.play('gift');
+          break;
+        case 'betLost':
+          bigText('판돈 잃었다', '#ff8a80', NAMES[e.player] + ' · ' + (A.BY_ID[e.id] ? A.BY_ID[e.id].name : '') + ' 잃음', 1500);
+          SOUND.play('fall');
+          break;
+        case 'reinforce':
+          effect('ripple', { x: e.x, y: e.y, r: 30, dur: 700 });
+          burstParticles('sparks', e.x, e.y, 14, 160, ['#a5d6a7', '#ffffff'], 600);
+          later.push([NAMES[e.player] + ' 지원군이 왔다', '#43a047']);
+          SOUND.play('pick');
+          break;
+        case 'fenceHit':
+          effect('thud', { x: e.x, y: e.y, r: 26, dur: 420 });
+          SOUND.play('thud', 0.6);
+          if (e.broken) later.push([NAMES[e.player] + ' 울타리가 부서졌다', '#8d6e63']);
+          break;
+        case 'synergy': {
+          var ax = AXIS[e.axis] || [e.axis, '#ffffff'];
+          if (e.on) {
+            bigText(ax[0] + ' 덤!', ax[1], NAMES[e.player] + ' · ' + SYN_DESC[e.axis], 1600);
+            SOUND.play('synergy');
+          } else {
+            later.push([NAMES[e.player] + ' ' + ax[0] + ' 덤 꺼짐', ax[1]]);
+          }
+          break;
+        }
         case 'thinIce':
           // 살얼음: 긴 판이 끝나게 판 전체가 점점 미끄러워진다
           if (e.level === 1) {
@@ -583,6 +622,19 @@
       label('늪', sw.x, sw.y, '#4f7fa3');
     });
     (A.spotItems(m, 'pillar') || []).forEach(function (pl) { LOOK.drawTreeTop(g, pl, u); });
+    if (A.newOn(m)) {
+      // 판 덤으로 깎인 가장자리(그 띠에 들어온 움직이는 돌은 빠진다)
+      for (var side = 0; side < 2; side++) {
+        var cut = A.edgeCut(m, side);
+        if (cut > 0) LOOK.drawCutEdge(g, L.bw, side === 0 ? L.bh - cut : 0, cut, side === 0, u, now);
+      }
+      // 울타리(내 쪽 가장자리의 벽). 한 번 맞으면 금이 간다
+      for (var fp = 0; fp < 2; fp++) {
+        if (!A.fenceUp(m, fp)) continue;
+        var fmem = m.roundMem[fp] && m.roundMem[fp].fence;
+        LOOK.drawFence(g, L.bw, fp === 0 ? L.bh : 0, fp === 0, (fmem && fmem.hits) || 0, u);
+      }
+    }
     (A.spotItems(m, 'mine') || []).forEach(function (mn) { LOOK.drawFireBauble(g, mn, u, now); });
     var wind = A.windOf(m);
     if (wind) {
@@ -739,7 +791,7 @@
       return;
     }
     var color = drawArrow(s, aim.dx, aim.dy, aim.k, now);
-    label(Math.round(aim.k * 100) + '%', d.fx + U.x * 24 * u, d.fy + U.y * 24 * u, color);
+    label(Math.round(aim.k * 100) + '%' + powerText(s.owner), d.fx + U.x * 24 * u, d.fy + U.y * 24 * u, color);
     g.restore();
   }
 
@@ -785,7 +837,7 @@
     var color = drawArrow(s, a.dx, a.dy, a.k, now);
     var pulse = 0.5 + 0.5 * Math.sin(now / 180);
     ring(s.x, s.y, s.r + 11, 'rgba(255,255,255,' + (0.35 + 0.45 * pulse) + ')', 2 * u, [5 * u, 4 * u]);
-    label(Math.round(a.k * 100) + '% · 조준', s.x - a.dx * (s.r + 24 * u), s.y - a.dy * (s.r + 24 * u), color);
+    label(Math.round(a.k * 100) + '%' + powerText(s.owner) + ' · 조준', s.x - a.dx * (s.r + 24 * u), s.y - a.dy * (s.r + 24 * u), color);
     g.restore();
   }
 
@@ -969,6 +1021,18 @@
         if (s.alive && s.owner === m.turn) ring(s.x, s.y, s.r + 4 + 2 * pulse, 'rgba(255,204,51,' + (0.45 + 0.45 * pulse) + ')', 3 * u);
       });
     }
+    // 지원군을 놓는 중이면 내 쪽 절반을 밝힌다
+    if (ui.placing === 'reinforce' && m.phase === 'pick') {
+      g.save();
+      g.fillStyle = 'rgba(67, 160, 71, 0.16)';
+      g.strokeStyle = 'rgba(67, 160, 71, 0.85)';
+      g.lineWidth = 3 * u;
+      g.setLineDash([8 * u, 6 * u]);
+      var ry = m.pick.player === 0 ? L.bh / 2 : 0;
+      g.fillRect(0, ry, L.bw, L.bh / 2);
+      g.strokeRect(2 * u, ry + 2 * u, L.bw - 4 * u, L.bh / 2 - 4 * u);
+      g.restore();
+    }
     // 돌에 붙일 증강을 고르는 중이면 붙일 수 있는 돌에 점선 테
     if (ui.placing && m.phase === 'pick') {
       var free = A.freeStoneSlots(m, m.pick.player);
@@ -1031,8 +1095,14 @@
   }
 
   // 화면 가운데 큰 글자(떨어질 때, 선물을 열 때)
-  function bigText(text, color, sub, dur) {
-    ui.bigs.push({ text: text, color: color || '#ffffff', sub: sub || '', start: performance.now(), dur: dur || 1100 });
+  // 이번 차례의 힘 배수(주사위 × 앙갚음)를 조준 글에
+  function powerText(p) {
+    if (!ui.m || !A.newOn(ui.m)) return '';
+    var pm = A.powerMul(ui.m, p);
+    return pm === 1 ? '' : ' · 힘 ×' + Math.round(pm * 100) / 100;
+  }
+  function bigText(text, color, sub, dur, die) {
+    ui.bigs.push({ text: text, color: color || '#ffffff', sub: sub || '', start: performance.now(), dur: dur || 1100, die: die || 0 });
     while (ui.bigs.length > 2) ui.bigs.shift();
   }
   function drawBigs(now) {
@@ -1063,6 +1133,7 @@
         g.fillStyle = '#ffffff';
         g.fillText(b.sub, 0, 36);
       }
+      if (b.die) LOOK.drawDie(g, 0, -78, 64, b.die, Math.max(0, 1 - (now - b.start) / 260)); // 주사위 눈(처음 0.26초는 구르는 중)
       g.restore();
     });
   }
@@ -1136,7 +1207,7 @@
       topEl.className = 'bar top';
       topEl.innerHTML = '<div class="row"><span class="who"><span class="dot p1"></span>백 돌은 과녁</span></div>' +
         '<div class="row"><span class="empty-note">흑 돌을 당겨 쳐 본다. 차례와 승패가 없다. 아래 줄을 옆으로 밀면 증강이 더 있다.</span></div>';
-      var row = A.AUGMENTS.filter(function (a) { return !a.excluded; }).map(function (a) {
+      var row = A.AUGMENTS.filter(function (a) { return !a.excluded && (!a.newSet || A.newOn(m)); }).map(function (a) {
         var on = m.sandboxOn[a.id];
         var st = '';
         if (on) {
@@ -1165,7 +1236,7 @@
       el.innerHTML =
         '<div class="row"><span class="who"><span class="dot p' + p + '"></span>' + NAMES[p] + (me === p ? ' <span class="me-tag">나</span>' : '') + '</span>' + pipsHtml(m.wins[p]) +
         '<span class="count">남은 돌 ' + A.aliveCount(m, p) + '</span><span class="turn-pill">' + esc(pill) + '</span></div>' +
-        '<div class="row scroll">' + (chips || '<span class="empty-note">증강 없음</span>') + '</div>';
+        '<div class="row scroll">' + (chips || '<span class="empty-note">증강 없음</span>') + synPills(m, p) + '</div>';
       var row = el.querySelector('.row.scroll');
       if (row) row.scrollLeft = row.scrollWidth; // 가장 최근에 고른 것이 보이게
     }
@@ -1185,6 +1256,16 @@
     return a.target === 'stone' ? '돌 하나에 붙는다' : a.target === 'spot' ? '판의 한 자리에 뚫는다' : '나에게 붙는다';
   }
   var AXIS = { survive: ['생존', '#2e9e5b'], attack: ['공격', '#e0422f'], board: ['판', '#2a7fd4'], gamble: ['도박', '#9b59b6'] };
+  // 같은 축 덤(같은 축 두 장이면 켜진다)
+  var SYN_DESC = { attack: '막대 가운데 칸이 넓어진다', survive: '판마다 첫 탈락 한 번 무효', board: '상대 쪽 가장자리가 깎인다', gamble: '카드마다 다시 뽑기 두 번' };
+  function synPills(m, p) {
+    if (!A.newOn(m)) return '';
+    var c = A.axisCounts(m, p);
+    return ['attack', 'survive', 'board', 'gamble'].filter(function (ax) { return c[ax] > 0; }).map(function (ax) {
+      var on = c[ax] >= 2;
+      return '<span class="syn-pill' + (on ? ' on' : '') + '" style="--c:' + AXIS[ax][1] + '">' + AXIS[ax][0] + ' ' + c[ax] + (on ? ' 덤' : '') + '</span>';
+    }).join('');
+  }
   function axisTag(a) {
     var ax = AXIS[a.axis];
     return ax ? '<span class="axis-tag" style="--ac:' + ax[1] + '">' + ax[0] + '</span>' : '';
@@ -1220,7 +1301,7 @@
     if (placing) {
       var pa = A.BY_ID[ui.placing];
       panel.style.setProperty('--c', pa.color);
-      $('place-msg').textContent = pa.target === 'spot' ? josa(pa.name, '을', '를') + ' 뚫을 자리를 판에서 누르세요' : josa(pa.name, '을', '를') + ' 붙일 ' + NAMES[m.pick.player] + ' 돌을 판에서 누르세요';
+      $('place-msg').textContent = pa.target === 'spot' ? josa(pa.name, '을', '를') + ' ' + (pa.placeVerb || '놓을') + ' 자리를 판에서 누르세요' + (pa.spotKind === 'reinforce' ? '(내 쪽 절반)' : '') : josa(pa.name, '을', '를') + ' 붙일 ' + NAMES[m.pick.player] + ' 돌을 판에서 누르세요';
     }
     if (!show) return;
     var p = m.pick.player;
@@ -1693,6 +1774,13 @@
       changed('wobble');
     });
   });
+  document.querySelectorAll('#seg-newaug button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.newAugs = b.dataset.newaug;
+      settings = A.sanitizeSettings(settings);
+      changed('newAugs');
+    });
+  });
   document.querySelectorAll('#seg-size button').forEach(function (b) {
     b.addEventListener('click', function () {
       settings.boardSize = b.dataset.size;
@@ -1770,7 +1858,7 @@
   function structuralDiff() {
     if (!ui.m || online()) return false;
     var s = ui.m.settings;
-    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry || (s.gift || 'off') !== settings.gift || (s.longRound || 'off') !== settings.longRound)) || (s.boardSize || 'normal') !== settings.boardSize;
+    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry || (s.gift || 'off') !== settings.gift || (s.longRound || 'off') !== settings.longRound || (s.newAugs || 'off') !== settings.newAugs)) || (s.boardSize || 'normal') !== settings.boardSize;
   }
 
   function fillSettings() {
@@ -1789,6 +1877,7 @@
     document.querySelectorAll('#seg-gift button').forEach(function (b) { b.classList.toggle('on', b.dataset.gift === settings.gift); });
     document.querySelectorAll('#seg-long button').forEach(function (b) { b.classList.toggle('on', b.dataset.long === settings.longRound); });
     document.querySelectorAll('#seg-size button').forEach(function (b) { b.classList.toggle('on', b.dataset.size === settings.boardSize); });
+    document.querySelectorAll('#seg-newaug button').forEach(function (b) { b.classList.toggle('on', b.dataset.newaug === settings.newAugs); });
     document.querySelectorAll('#seg-orient button').forEach(function (b) { b.classList.toggle('on', b.dataset.orient === settings.orient); });
     document.querySelectorAll('#seg-miss button').forEach(function (b) { b.classList.toggle('on', b.dataset.miss === settings.miss); });
     $('row-miss').style.display = settings.aimMode === 'bar' ? '' : 'none';

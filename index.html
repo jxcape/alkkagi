@@ -229,6 +229,10 @@
     pointer-events: auto;
   }
   #strike-panel.show { display: flex; }
+  #strike-panel.bet { border-color: #ff7043; box-shadow: 0 0 18px rgba(255, 112, 67, 0.55); }
+  #strike-panel.bet .strike-zone { background: rgba(255, 112, 67, 0.75); }
+  .syn-pill { display: inline-block; flex: none; font-size: 11px; font-weight: 800; padding: 1px 7px; border-radius: 999px; border: 1.5px solid var(--c); color: var(--c); background: rgba(0, 0, 0, 0.25); }
+  .syn-pill.on { background: var(--c); color: #fff; box-shadow: 0 0 8px var(--c); }
   /* 12/8 5판: 가로가 긴 화면에서는 판을 눕히고, 사람 띠와 타이밍 막대를 양옆 띠로 옮겨 판의 돌을 가리지 않게 한다 */
   .stage.land .bar { left: auto; right: auto; width: 108px; max-width: none; margin: 0; top: 8px; bottom: auto; min-height: 0; padding: 6px; font-size: 12px; }
   .stage.land .bar.bottom { left: 8px; }
@@ -393,6 +397,7 @@
         <div class="set-row"><label for="s-stoneRadius">돌 크기</label><input type="range" id="s-stoneRadius"><span class="val" id="v-stoneRadius"></span></div>
         <div class="set-row col"><label>증강 고르는 때</label><div class="seg wide five" id="seg-when"><button data-when="kill">킬하면</button><button data-when="every3">3번마다</button><button data-when="every2">2번마다</button><button data-when="loss">돌 잃을 때</button><button data-when="start">판 시작만</button></div></div>
         <div class="set-row"><label>증강 넘기기</label><div class="seg" id="seg-carry"><button data-carry="round">판마다 새로</button><button data-carry="match">경기 끝까지</button></div></div>
+        <div class="set-row col"><label>새 증강(주사위·앙갚음·판돈·지원군·울타리와 같은 축 덤. Liz가 임시로 고름)</label><div class="seg wide" id="seg-newaug"><button data-newaug="on">넣기</button><button data-newaug="off">빼기</button></div></div>
         <div class="set-row col"><label>판 크기(돌 크기는 그대로, 판만 넓어진다. 고르면 돌 수가 그 크기의 기본으로 바뀐다)</label><div class="seg wide" id="seg-size"><button data-size="normal">보통</button><button data-size="wide">넓게</button><button data-size="huge">아주 넓게</button></div></div>
         <div class="set-row"><label>판 방향</label><div class="seg" id="seg-orient"><button data-orient="auto">자동</button><button data-orient="portrait">세로</button></div></div>
         <p class="set-note">판 크기: 보통 420×600(돌 5개), 넓게 500×800(7개, 기본), 아주 넓게 600×960(7개). 판 방향 "자동"은 가로가 긴 화면(컴퓨터)에서 판을 눕혀 내 편이 왼쪽, 상대가 오른쪽에 선다.</p>

@@ -121,6 +121,8 @@
     if (src.stoneCount === undefined || src.stoneCount === null || src.stoneCount === '') s.stoneCount = SIZES[s.boardSize].stones;
     // 판 방향(화면만 쓴다): 자동(가로가 긴 화면이면 눕힌다) / 세로
     s.orient = src.orient === 'portrait' ? 'portrait' : 'auto';
+    // 새 증강(5판 뒷부분: 주사위·앙갚음·판돈·지원군·울타리)과 같은 축 덤: 넣기(기본) / 빼기
+    s.newAugs = src.newAugs === 'off' ? 'off' : 'on';
     // 증강 묶음: 전부(기본, 열다섯) / 견본 다섯. 예전 설정의 trial 칸은 이제 쓰지 않는다
     s.pool = src.pool === 'sample' ? 'sample' : 'all';
     return s;
@@ -138,6 +140,8 @@
     if (!deg) return 0;
     var mul = 1;
     m.owned[p].forEach(function (o) { var a = BY_ID[o.id]; if (a && a.aim && a.aim.wobble) mul *= a.aim.wobble; });
+    if (synergy(m, p, 'attack')) mul *= SYN.attackWobble;
+    if (newOn(m) && owns(m, p, 'bet') && m.toggles[p].bet === true) mul *= BY_ID.bet.value.wobble;
     var amp = (deg * Math.PI / 180) * Math.pow(Math.max(0, Math.min(1, k)), 1.5) * mul;
     return amp * Math.sin((2 * Math.PI * t) / WOBBLE_PERIOD);
   }
@@ -152,6 +156,106 @@
   // 단계마다 마찰과 속도에 비례한 줄어듦을 같이 mul 로 나눠, 같은 힘에 가는 거리가 mul 배가 된다. limit 샷이면 판이 끝난다
   // 시작 값 24샷·4샷마다에서 시험으로 고쳤다: 아무렇게나 치는 판의 16%에 걸려서 36샷·3샷마다로(2.4%, 만근추끼리 가장 긴 판 49샷)
   var THIN = { every: 3, mul: 1.5, maxLevel: 12 }; // 시작 샷 수와 한도는 판 크기마다(THIN_BY)
+  // ---------- 5판 뒷부분: 새 증강과 같은 축 덤 ----------
+  // 예전 판이 저장한 경기(newAugs 칸 없음)는 "빼기"로 잇는다
+  function newOn(m) { return !!m.settings && m.settings.newAugs === 'on'; }
+  function owns(m, p, id) {
+    var l = m.owned[p];
+    for (var i = 0; i < l.length; i++) if (l[i].id === id) return true;
+    return false;
+  }
+  // 같은 축 덤(Liz가 임시로 정함): 가진 증강 가운데 같은 축이 두 장이면 켜진다(등급은 안 따진다)
+  var SYN = { attackZone: 1.4, attackWobble: 0.7, cut: 1.5 }; // 공격: 가운데 칸 ×1.4(화살표는 흔들림 ×0.7). 판: 상대 쪽 가장자리를 돌 반지름의 1.5배만큼 깎는다
+  var AXES = ['attack', 'survive', 'board', 'gamble'];
+  function axisCounts(m, p) {
+    var c = { attack: 0, survive: 0, board: 0, gamble: 0 };
+    m.owned[p].forEach(function (o) { var a = BY_ID[o.id]; if (a && c[a.axis] !== undefined) c[a.axis]++; });
+    return c;
+  }
+  function synergy(m, p, axis) { return newOn(m) && axisCounts(m, p)[axis] >= 2; }
+  // 가진 증강이 바뀔 때마다 부른다. 새로 켜진 덤은 알린다
+  var quietSyn = false; // 시험판이 증강을 모두 다시 줄 때는 중간에 알리지 않는다
+  function checkSynergy(m) {
+    if (!newOn(m) || quietSyn) return;
+    if (!m.synergyOn) m.synergyOn = [[], []];
+    for (var p = 0; p < 2; p++) {
+      var c = axisCounts(m, p);
+      var now = AXES.filter(function (ax) { return c[ax] >= 2; });
+      var before = m.synergyOn[p];
+      now.forEach(function (ax) { if (before.indexOf(ax) < 0) emit(m, { type: 'synergy', player: p, axis: ax, on: true }); });
+      before.forEach(function (ax) { if (now.indexOf(ax) < 0) emit(m, { type: 'synergy', player: p, axis: ax, on: false }); });
+      m.synergyOn[p] = now;
+    }
+  }
+  // 이번 차례의 힘 배수(주사위 × 앙갚음)
+  function powerMul(m, p) {
+    var mul = 1;
+    if (m.dice && m.dice.player === p && owns(m, p, 'dice')) mul *= m.dice.mul;
+    var rv = (m.revenge && m.revenge[p]) || 0;
+    if (rv && owns(m, p, 'revenge')) mul *= Math.pow(BY_ID.revenge.value.mul, rv);
+    return mul;
+  }
+  // 차례가 시작될 때(판 시작, 차례가 넘어간 뒤, 판 중간 고르기가 끝난 뒤). 주사위를 가졌으면 굴린다
+  function turnStart(m) {
+    var p = m.turn;
+    if (newOn(m) && owns(m, p, 'dice')) {
+      var face = 1 + Math.floor(rand(m) * 6);
+      m.dice = { player: p, face: face, mul: BY_ID.dice.value.mul[face - 1] };
+      emit(m, { type: 'dice', player: p, face: face, mul: m.dice.mul });
+    } else if (m.dice) {
+      m.dice = null;
+    }
+  }
+  // 울타리: 가졌고 이번 판에 아직 안 부서졌나
+  function fenceUp(m, p) {
+    if (!newOn(m) || !owns(m, p, 'fence')) return false;
+    var mem = m.roundMem[p].fence;
+    return !mem || (mem.hits || 0) < BY_ID.fence.value.hits;
+  }
+  // 판 덤으로 깎인 가장자리(돌 반지름 배수가 아닌 판 단위). 흑 쪽(아래)·백 쪽(위)
+  function edgeCut(m, side) {
+    // side 0: 흑 쪽 가장자리(아래)는 백이 판 덤을 가지면 깎인다. 그 쪽에 울타리가 서 있으면 깎이지 않는다
+    var other = 1 - side;
+    if (!synergy(m, other, 'board') || fenceUp(m, side)) return 0;
+    return SYN.cut * m.settings.stoneRadius;
+  }
+  // 지원군: 내 쪽 절반에 돌 하나를 더 놓는다
+  function addReinforce(m, p, spot) {
+    var maxId = -1, maxIdx = -1;
+    m.stones.forEach(function (st) {
+      if (st.id > maxId) maxId = st.id;
+      if (st.owner === p && st.idx > maxIdx) maxIdx = st.idx;
+    });
+    var r = m.settings.stoneRadius;
+    var s = { id: maxId + 1, owner: p, idx: Math.max(maxIdx + 1, m.settings.stoneCount), x: spot.x, y: spot.y, vx: 0, vy: 0, r: r, mass: 1, flick: 1, aug: null, alive: true, pendingFall: false, fallTime: null, fallX: null, fallY: null, extra: true };
+    m.stones.push(s);
+    emit(m, { type: 'reinforce', player: p, x: spot.x, y: spot.y, stoneId: s.id });
+    return s;
+  }
+  // 판돈: 건 샷이 끝났다. 킬하면 증강 둘, 못 하면 하나 잃는다(판돈 말고 다른 것부터)
+  function settleBet(m, shot) {
+    var p = shot.player;
+    m.toggles[p].bet = false;
+    if (shot.oppFell > 0) {
+      if (!m.bonusPicks) m.bonusPicks = [0, 0];
+      var n = pickWhenOf(m) === 'kill' ? 1 : 2; // 킬하면 고르기의 하나와 합쳐 둘
+      m.bonusPicks[p] += n;
+      emit(m, { type: 'betWon', player: p, picks: 2 });
+      return;
+    }
+    var list = m.owned[p];
+    var cand = [];
+    list.forEach(function (o, i) { if (o.id !== 'bet') cand.push(i); });
+    if (!cand.length) list.forEach(function (o, i) { if (o.id === 'bet') cand.push(i); });
+    if (!cand.length) return;
+    var idx = cand[Math.floor(rand(m) * cand.length)];
+    var lost = list.splice(idx, 1)[0];
+    delete m.toggles[p][lost.id];
+    applyStoneAugments(m);
+    emit(m, { type: 'betLost', player: p, id: lost.id });
+    checkSynergy(m);
+  }
+
   function thinOn(m) { return m.mode === 'match' && m.settings.longRound === 'thin'; } // 예전 판이 저장한 경기(칸 없음)는 살얼음 없이
   // 판 크기마다 시작 샷 수와 한 판 한도(5판: 돌이 늘고 판이 길어져 다시 맞췄다. Liz 임시 값)
   // 아무렇게나 치는 200경기에서 살얼음이 걸린 판: 보통 4.5%, 넓게 4.4%, 아주 넓게 4.2%. 만근추끼리 60판 가장 긴 판 71·78·81샷
@@ -180,12 +284,16 @@
     if (!BAR.zone[lvl]) return null;
     var mul = 1;
     m.owned[p].forEach(function (o) { var a = BY_ID[o.id]; if (a && a.aim && a.aim.zone) mul *= a.aim.zone; });
+    if (synergy(m, p, 'attack')) mul *= SYN.attackZone;
+    var betOn = newOn(m) && owns(m, p, 'bet') && m.toggles[p].bet === true;
+    if (betOn) mul *= BY_ID.bet.value.zone;
     var kk = Math.max(0, Math.min(1, k));
     return {
       zone: Math.min(0.9, BAR.zone[lvl] * mul),
       maxDeg: BAR.maxDeg[lvl],
       minDeg: BAR.minDeg,
-      period: BAR.periodSoft + (BAR.periodHard - BAR.periodSoft) * kk,
+      period: (BAR.periodSoft + (BAR.periodHard - BAR.periodSoft) * kk) * (betOn ? BY_ID.bet.value.period : 1),
+      bet: betOn,
       miss: m.settings.miss === 'scale' ? 'scale' : 'chance'
     };
   }
@@ -332,6 +440,14 @@
     }
     m.stones = stones;
     applyStoneAugments(m);
+    // 지원군을 가진 채 판이 바뀌었으면(경기 끝까지 넘기기) 그 자리에 다시 놓는다. 겹치면 이번 판은 못 놓는다
+    for (var rp = 0; rp < 2; rp++) {
+      m.owned[rp].forEach(function (o) {
+        if (o.id !== 'reinforce' || !o.spot) return;
+        var free = m.stones.every(function (st) { return Math.hypot(st.x - o.spot.x, st.y - o.spot.y) >= st.r + r; });
+        if (free) addReinforce(m, rp, o.spot);
+      });
+    }
   }
 
   function applyStoneAugments(m) {
@@ -373,6 +489,10 @@
     m.killPicks = [0, 0]; // 이번 차례에 킬한 샷 수(킬하면 고른다)
     m.giftPicks = [0, 0]; // 선물 "세 장에서 고르기": 차례가 끝나면 열 고르기 수
     m.roundShots = 0; // 이번 판에 친 횟수(살얼음과 한 판 한도)
+    if (newOn(m)) {
+      m.revenge = [0, 0]; // 앙갚음: 쌓인 수
+      m.bonusPicks = [0, 0]; // 판돈으로 딴 고르기
+    }
     m.thinLevel = 0; // 살얼음 단계(0 이면 없음)
     m.turn = m.starter;
     m.shot = null;
@@ -387,6 +507,7 @@
       m.pick = null;
       m.phase = 'aim';
       emit(m, { type: 'turn', player: m.turn, roundStart: true });
+      turnStart(m);
     }
   }
 
@@ -399,7 +520,7 @@
     var all = poolKindOf(m) === 'all';
     var stoneOk = null;
     return AUGMENTS.filter(function (a) {
-      if (have[a.id] || a.excluded || (a.trial && !all)) return false;
+      if (have[a.id] || a.excluded || ((a.trial || a.newSet) && !all) || (a.newSet && !newOn(m))) return false;
       if (a.target === 'stone') {
         if (stoneOk === null) stoneOk = stoneSlotsNow(m, p).length > 0;
         return stoneOk;
@@ -428,6 +549,10 @@
     if (m.giftPicks) {
       [m.turn, 1 - m.turn].forEach(function (p) { for (var i = 0; i < m.giftPicks[p]; i++) out.push(p); });
       m.giftPicks = [0, 0];
+    }
+    if (m.bonusPicks) {
+      [m.turn, 1 - m.turn].forEach(function (p) { for (var i = 0; i < m.bonusPicks[p]; i++) out.push(p); });
+      m.bonusPicks = [0, 0];
     }
     return out;
   }
@@ -475,8 +600,11 @@
   // 카드마다 다시 뽑기. 고를 때마다 카드 한 장에 한 번. 새 카드는 다른 두 장, 가진 것, 이번에 버린 카드와 겹치지 않는다
   function rerolledAt(m, i) {
     var r = m.pick.rerolled;
-    return Array.isArray(r) ? !!r[i] : !!r; // 예전 판의 상태는 true/false 하나
+    var v = Array.isArray(r) ? r[i] : r; // 예전 판의 상태는 true/false 하나
+    return typeof v === 'number' ? v : v ? 1 : 0;
   }
+  // 카드 한 장에 다시 뽑을 수 있는 횟수. 도박 덤이면 2
+  function rerollLimit(m) { return m.pick && synergy(m, m.pick.player, 'gamble') ? 2 : 1; }
   function rerollCandidates(m, i) {
     var offer = m.pick.offer;
     var disc = m.pick.discarded || [];
@@ -493,7 +621,7 @@
       return false;
     }
     if (!(i >= 0 && i < m.pick.offer.length) || Math.floor(i) !== i) return false;
-    if (rerolledAt(m, i)) return false;
+    if (rerolledAt(m, i) >= rerollLimit(m)) return false;
     return rerollCandidates(m, i).length > 0;
   }
 
@@ -505,6 +633,8 @@
     m.owned[p].push(entry);
     if (a.toggle) m.toggles[p][id] = !!a.toggle.default;
     applyStoneAugments(m);
+    if (a.spotKind === 'reinforce' && entry.spot) addReinforce(m, p, entry.spot);
+    checkSynergy(m);
   }
 
   // ---------- 선물 ----------
@@ -604,6 +734,7 @@
       }
     }
     if (m.shot) m.shot.gifts = (m.shot.gifts || 0) + 1;
+    checkSynergy(m);
     emit(m, { type: 'gift', x: g.x, y: g.y, player: p, id: id, stoneId: s.id, giftId: g.id, mode: giftModeOf(m) });
   }
 
@@ -636,6 +767,7 @@
       m.owned[p].forEach(function (o) {
         if (!o.spot || o.used) return;
         var a = BY_ID[o.id];
+        if (a && a.spotKind === 'reinforce') return; // 지원군은 돌이 되어 판에 남는 물건이 없다
         var k = (a && a.spotKind) || 'hole';
         if (kind && k !== kind) return;
         if (!out) out = [];
@@ -651,6 +783,10 @@
     var hr = holeRadius(m, a);
     if (!isFinite(x) || !isFinite(y)) return false;
     if (x < hr || x > W - hr || y < hr || y > H - hr) return false;
+    if (a && a.spotKind === 'reinforce') {
+      var who = m.pick ? m.pick.player : m.mode === 'sandbox' ? 0 : m.turn;
+      if (who === 0 ? y < H / 2 + hr : y > H / 2 - hr) return false; // 내 쪽 절반(흑은 아래, 백은 위)
+    }
     for (var i = 0; i < m.stones.length; i++) {
       var st = m.stones[i];
       if (!st.alive) continue;
@@ -698,6 +834,7 @@
     m.pick = null;
     m.phase = 'aim';
     emit(m, { type: 'turn', player: m.turn, roundStart: !mid });
+    turnStart(m);
   }
 
   // ---------- 사람이 하는 일 ----------
@@ -724,12 +861,18 @@
         var L = Math.sqrt(dx * dx + dy * dy);
         if (L < 1e-9 || k <= 0) return fail('방향이나 세기가 없다');
         k = Math.min(k, 1);
-        var speed = k * C.V_MAX * K * m.settings.power * s.flick;
+        var pm = newOn(m) ? powerMul(m, p) : 1; // 주사위 × 앙갚음
+        var speed = k * C.V_MAX * K * m.settings.power * s.flick * pm;
         var mass0 = s.mass;
         if (s.mass > 1) speed = speed / Math.sqrt(s.mass); // 무거운 돌은 같은 당김에 느리게 나간다(만근추 2배면 약 0.71배)
         s.vx = (dx / L) * speed;
         s.vy = (dy / L) * speed;
         m.shot = { player: p, stoneId: s.id, strength: k, t: 0, contacted: false, oppFell: 0, ownFell: 0, forced: false };
+        if (newOn(m)) {
+          if (pm !== 1) m.shot.mul = pm;
+          if (owns(m, p, 'bet') && m.toggles[p].bet === true && m.mode === 'match') m.shot.bet = true;
+          if (m.revenge && m.revenge[p]) m.revenge[p] = 0; // 앙갚음은 한 번 치면 사라진다
+        }
         m.shotCount++;
         m.acc = 0;
         m.phase = 'moving';
@@ -775,7 +918,7 @@
         if (!m.pick.discarded) m.pick.discarded = [];
         m.pick.discarded.push(m.pick.offer[slotI]);
         m.pick.offer[slotI] = nextId;
-        m.pick.rerolled[slotI] = true;
+        m.pick.rerolled[slotI] = rerolledAt(m, slotI) + 1;
         emit(m, { type: 'reroll', player: p, slot: slotI, id: nextId });
         return { ok: true };
       }
@@ -802,6 +945,7 @@
           // 증강은 판마다 새로 모은다: 가진 것과 판에 놓은 것을 비운다(점수는 그대로)
           m.owned = [[], []];
           m.toggles = [{}, {}];
+          checkSynergy(m);
         }
         beginRound(m, m.settings.pickMode === 'both' ? true : loser);
         return { ok: true };
@@ -1156,13 +1300,33 @@
     }
 
     var holes = holesOf(m); // 구멍. 없으면 null
+    // 울타리(내 쪽 가장자리의 벽)와 판 덤(상대 쪽 가장자리가 깎임). 새 증강을 넣은 경기에서만
+    var newRules = newOn(m); // 증강 시험판에서도 울타리를 쳐 볼 수 있다
+    var fence0 = newRules && fenceUp(m, 0), fence1 = newRules && fenceUp(m, 1);
+    var cutB = newRules ? edgeCut(m, 0) : 0, cutT = newRules ? edgeCut(m, 1) : 0;
     for (i = 0; i < stones.length; i++) {
       s = stones[i];
       if (!s.alive) continue;
       if (!isFinite(s.x) || !isFinite(s.y) || !isFinite(s.vx) || !isFinite(s.vy)) {
         throw new Error('돌 위치가 숫자가 아니다: ' + s.id);
       }
-      var gone = s.x < 0 || s.x > W || s.y < 0 || s.y > H;
+      if ((fence0 && s.y + s.r > H && s.vy > 0) || (fence1 && s.y - s.r < 0 && s.vy < 0)) {
+        // 울타리: 닿은 돌은 빠지지 않고 튕겨 나온다. 세게(40 넘게) 맞을 때마다 한 번 깎이고 두 번이면 부서진다
+        var fp = s.vy > 0 ? 0 : 1;
+        var speedIn = Math.abs(s.vy);
+        s.y = fp === 0 ? H - s.r : s.r;
+        s.vy = -s.vy * BY_ID.fence.value.bounce;
+        if (speedIn > 40) {
+          var fm = memOf(m.roundMem, fp, 'fence');
+          fm.hits = (fm.hits || 0) + 1;
+          emit(m, { type: 'fenceHit', player: fp, x: s.x, y: fp === 0 ? H : 0, hits: fm.hits, broken: fm.hits >= BY_ID.fence.value.hits });
+          if (fp === 0) fence0 = fenceUp(m, 0);
+          else fence1 = fenceUp(m, 1);
+        }
+      }
+      var moving = s.vx !== 0 || s.vy !== 0;
+      // 판 덤으로 깎인 띠는 움직이는 돌만 빠뜨린다(가만히 있던 돌은 밀려야 빠진다)
+      var gone = s.x < 0 || s.x > W || s.y < (moving ? cutT : 0) || s.y > H - (moving ? cutB : 0);
       if (!gone && holes) {
         for (var hi = 0; hi < holes.length; hi++) {
           var hx = s.x - holes[hi].x, hy = s.y - holes[hi].y;
@@ -1251,6 +1415,16 @@
     out.sort(function (a, b) { return a.fallTime - b.fallTime || a.id - b.id; });
     out.forEach(function (s) {
       var saved = runHook(m, s.owner, 'fall', s, true).some(Boolean);
+      if (!saved && m.mode === 'match' && synergy(m, s.owner, 'survive')) {
+        // 생존 덤: 판마다 내 첫 탈락이 한 번 무효(낙하산과 겹치면 두 번)
+        var sm = memOf(m.roundMem, s.owner, 'synSurvive');
+        if (!sm.used) {
+          sm.used = true;
+          placeAtEdge(m, s);
+          emit(m, { type: 'augment', id: null, player: s.owner, text: '생존 덤! 돌이 돌아왔다', x: s.x, y: s.y });
+          saved = true;
+        }
+      }
       if (saved && s.alive) {
         emit(m, { type: 'saved', player: s.owner, stoneId: s.id, x: s.x, y: s.y });
         return;
@@ -1260,6 +1434,11 @@
       if (m.turnLoss) m.turnLoss[s.owner] = true;
       if (s.owner === shot.player) shot.ownFell++;
       else shot.oppFell++;
+      if (newOn(m) && m.revenge && owns(m, s.owner, 'revenge')) {
+        // 앙갚음: 내 돌이 떨어질 때마다 다음 한 방이 세진다
+        m.revenge[s.owner] = Math.min(BY_ID.revenge.value.max, m.revenge[s.owner] + 1);
+        emit(m, { type: 'revenge', player: s.owner, stack: m.revenge[s.owner] });
+      }
       emit(m, { type: 'fall', player: s.owner, stoneId: s.id, x: s.fallX, y: s.fallY });
     });
 
@@ -1273,6 +1452,7 @@
       m.shot = null;
       m.phase = 'aim';
       emit(m, { type: 'turn', player: m.turn });
+      turnStart(m);
       return;
     }
 
@@ -1315,6 +1495,7 @@
 
     // 킬하면 고른다: 내 차례에 상대 돌을 실제로 떨어뜨린 샷(낙하산으로 돌아온 돌은 안 센다)
     if (m.killPicks && shot.oppFell > 0) m.killPicks[shot.player]++;
+    if (shot.bet) settleBet(m, shot);
 
     // 4. 연타 같은 afterShot
     var extra = runHook(m, shot.player, 'afterShot', null, true).some(function (r) { return r && r.extraShot; });
@@ -1331,6 +1512,7 @@
     m.phase = 'aim';
     if (!extra && openPick(m, midPickers(m), true)) return;
     emit(m, { type: 'turn', player: m.turn, extra: extra });
+    if (!extra) turnStart(m);
   }
 
   // ---------- 증강 시험판 ----------
@@ -1338,7 +1520,7 @@
   function createSandbox(settings, seed) {
     var m = baseMatch(settings, seed, 'sandbox');
     m.sandboxOn = {};
-    AUGMENTS.forEach(function (a) { if (!a.excluded) m.sandboxOn[a.id] = false; });
+    AUGMENTS.forEach(function (a) { if (!a.excluded && (!a.newSet || newOn(m))) m.sandboxOn[a.id] = false; });
     sandboxReset(m);
     return m;
   }
@@ -1352,14 +1534,16 @@
   }
 
   function sandboxSet(m, id, on) {
-    if (m.mode !== 'sandbox' || !BY_ID[id] || BY_ID[id].excluded) return false;
+    if (m.mode !== 'sandbox' || !BY_ID[id] || BY_ID[id].excluded || (BY_ID[id].newSet && !newOn(m))) return false;
     if (m.phase === 'moving') return false;
     m.sandboxOn[id] = !!on;
     m.owned[0] = [];
     m.toggles[0] = {};
+    m.stones = m.stones.filter(function (st) { return !st.extra; }); // 지원군 돌은 다시 놓는다
     var used = {};
+    quietSyn = true;
     AUGMENTS.forEach(function (a) {
-      if (!m.sandboxOn[a.id] || a.excluded) return;
+      if (!m.sandboxOn[a.id] || a.excluded || (a.newSet && !newOn(m))) return;
       var slot;
       var spot;
       if (a.target === 'stone') {
@@ -1372,13 +1556,16 @@
       }
       grantAugment(m, 0, a.id, slot, spot);
     });
+    quietSyn = false;
+    checkSynergy(m);
     applyStoneAugments(m);
+    if (id === 'dice' && on) turnStart(m); // 주사위를 켜면 바로 굴린다(다른 것을 켤 때는 안 굴린다)
     return true;
   }
 
   // 증강 시험판의 구멍 자리: 백 돌 앞(판 세로 42%). 막혀 있으면 가까운 빈 자리
   function sandboxSpot(m, id) {
-    var want = { x: W / 2, y: H * 0.42 };
+    var want = BY_ID[id] && BY_ID[id].spotKind === 'reinforce' ? { x: W / 2, y: H * 0.62 } : { x: W / 2, y: H * 0.42 }; // 지원군은 흑 쪽 절반
     if (spotOk(m, want.x, want.y, id)) return want;
     for (var ring = 1; ring < 12; ring++) {
       for (var k = 0; k < 16; k++) {
@@ -1466,7 +1653,7 @@
 
   var API = {
     // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
-    BUILD: '2026-12-08g',
+    BUILD: '2026-12-08h',
     W: W,
     H: H,
     DT: DT,
@@ -1495,6 +1682,14 @@
     windOf: windOf,
     wobbleAngle: wobbleAngle,
     GIFT: GIFT,
+    SYN: SYN,
+    newOn: newOn,
+    axisCounts: axisCounts,
+    synergy: synergy,
+    powerMul: powerMul,
+    fenceUp: fenceUp,
+    edgeCut: edgeCut,
+    rerollLimit: rerollLimit,
     THIN: THIN,
     thinLevelFor: thinLevelFor,
     thinLimitOf: thinLimitOf,
