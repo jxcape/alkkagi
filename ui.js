@@ -258,7 +258,9 @@
   }
   // 치기 단추나 스페이스를 누르기 시작했다. 표시는 막대의 한쪽 끝(매번 무작위)에서 출발한다
   function startHold(src, pointerId) {
-    if (!ui.aim || ui.hold || !ui.m || ui.m.phase !== 'aim' || !canControl(ui.m.turn)) return false;
+    // 통신이 잠깐 상태를 맞추는 동안(칠 수 없는 한두 프레임)에도 내 차례면 누르기를 받는다. 떼는 순간 못 치면 알리고 조준은 남긴다
+    var mine = !online() || (ui.session && ui.session.me === ui.m.turn);
+    if (!ui.aim || ui.hold || !ui.m || ui.m.phase !== 'aim' || !mine) return false;
     ui.hold = { src: src, pointerId: pointerId, t0: performance.now(), from: Math.random() < 0.5 ? 0 : 1 };
     return true;
   }
