@@ -415,6 +415,7 @@
           effect('ripple', { x: e.x, y: e.y, r: (e.r || 23) * 1.2, dur: 800 });
           bigText('퐁당!', e.player === 0 ? '#9fb3c8' : '#ffffff', NAMES[e.player] + ' 돌이 빠졌다', 1000);
           ui.freezeUntil = Math.max(ui.freezeUntil, performance.now() + 110);
+          ui.pickHoldUntil = performance.now() + 800;
           SOUND.play('fall');
           break;
         case 'fall':
@@ -463,6 +464,17 @@
           SOUND.play('gift');
           break;
         }
+        case 'thinIce':
+          // 살얼음: 긴 판이 끝나게 판 전체가 점점 미끄러워진다
+          if (e.level === 1) {
+            bigText('살얼음!', '#a8e4ff', '판이 점점 미끄러워진다', 1700);
+            later.push([e.limit + '샷이면 남은 돌이 많은 쪽이 이 판을 가져간다', '#a8e4ff']);
+            ui.shake = { start: performance.now(), dur: 300, amp: 4 };
+          } else {
+            later.push(['살얼음 ' + e.level + '단계 · 더 미끄럽다', '#a8e4ff']);
+          }
+          SOUND.play('crack', e.level === 1 ? 1 : 0.6);
+          break;
         case 'giftSpawn':
           burstParticles('sparks', e.x, e.y, 10, 120, ['#ffd54f', '#ffffff'], 500);
           break;
@@ -889,6 +901,7 @@
     }
     var u = 1 / L.scale;
     LOOK.drawIceBoard(g, A.W, A.H, u);
+    if (m.thinLevel) LOOK.drawThinIce(g, A.W, A.H, m.thinLevel, u, now);
     drawIce(m);
     drawHoles(m);
     drawBoardItems(m, now);
@@ -914,7 +927,30 @@
     else if (ui.aim && m.phase === 'aim') drawLocked(now);
     g.restore();
     LOOK.drawSnowfall(g, L.w, L.h, now);
+    drawThinBadge(m);
     drawBigs(now);
+    g.restore();
+  }
+
+  // 살얼음 단계와 이 판에 친 횟수(판 왼쪽 위 귀퉁이, 화면 좌표)
+  function drawThinBadge(m) {
+    if (!m.thinLevel) return;
+    var text = '살얼음 ' + m.thinLevel + '단계 · ' + m.roundShots + '/' + A.THIN.limit;
+    g.save();
+    g.font = '800 13px -apple-system, "Apple SD Gothic Neo", sans-serif';
+    var w = g.measureText(text).width + 18;
+    var x = L.ox + 8, y = L.oy + 8;
+    g.fillStyle = 'rgba(10, 40, 70, 0.82)';
+    g.beginPath();
+    g.moveTo(x + 11, y);
+    g.lineTo(x + w - 11, y);
+    g.arc(x + w - 11, y + 11, 11, -Math.PI / 2, Math.PI / 2);
+    g.lineTo(x + 11, y + 22);
+    g.arc(x + 11, y + 11, 11, Math.PI / 2, Math.PI * 1.5);
+    g.fill();
+    g.fillStyle = '#bfeaff';
+    g.textBaseline = 'middle';
+    g.fillText(text, x + 9, y + 11.5);
     g.restore();
   }
 
@@ -1099,7 +1135,8 @@
     var m = ui.m;
     var inGame = (ui.screen === 'match' || online()) && m && m.phase === 'pick';
     var mine = inGame && canControl(m.pick.player);
-    var show = mine && !ui.placing;
+    // 돌이 빠지는 순간(물보라, 퐁당!, 멈춤)을 가리지 않게 고르는 화면은 그 뒤 0.8초에 띄운다(보이는 쪽만)
+    var show = mine && !ui.placing && !pickHeld();
     $('ov-pick').classList.toggle('show', !!show);
     var panel = $('place-panel');
     var placing = mine && ui.placing;
@@ -1186,13 +1223,14 @@
           '<div class="btns"><button data-act="leave">나가기</button></div>';
       }
     } else if (m.lastRound.redo) {
-      html = '<h2>둘 다 떨어졌다</h2>' + score + '<p class="sub">이 판은 다시 한다. 점수와 증강은 그대로, 선공도 같다(' + NAMES[m.starter] + ').</p>' +
+      html = '<h2>' + (m.lastRound.limit ? A.THIN.limit + '샷 한도 · 남은 돌이 같다' : '둘 다 떨어졌다') + '</h2>' + score + '<p class="sub">이 판은 다시 한다. 점수와 증강은 그대로, 선공도 같다(' + NAMES[m.starter] + ').</p>' +
         (mayPress ? '<div class="btns"><button class="primary" data-act="next-round">이 판 다시</button></div>' : waitLine(NAMES[actor] + ' 쪽이 누르면 시작한다.'));
     } else {
       var w = m.lastRound.winner;
       var loser = 1 - w;
       var next = m.settings.pickMode === 'both' ? '둘 다 증강을 하나씩 더 고른다.' : '진 ' + josa(NAMES[loser], '이', '가') + ' 증강을 하나 고른다.';
       html = '<h2><span class="dot p' + w + '" style="vertical-align:-2px"></span> ' + josa(NAMES[w], '이', '가') + ' 이 판을 이겼다</h2>' + score +
+        (m.lastRound.limit ? '<p class="sub">' + A.THIN.limit + '샷 한도에 닿아 남은 돌이 많은 쪽이 가져갔다.</p>' : '') +
         '<p class="sub">다음 판은 진 ' + josa(NAMES[loser], '이', '가') + ' 먼저 친다. ' + next + '</p>' +
         (mayPress ? '<div class="btns"><button class="primary" data-act="next-round">다음 판</button></div>' : waitLine(NAMES[actor] + ' 쪽이 다음 판을 누르면 시작한다.'));
     }
@@ -1257,6 +1295,7 @@
 
   var WHEN_NAMES = { kill: '킬하면 고르기', every3: '각자 3번마다 고르기', every2: '각자 2번마다 고르기', loss: '돌 잃을 때 고르기', start: '판 시작에만 고르기' };
 
+  function pickHeld() { return performance.now() < (ui.pickHoldUntil || 0); }
   function signature() {
     var m = ui.m;
     var core = null;
@@ -1266,7 +1305,7 @@
     }
     var s = ui.session;
     var net = online() ? [ui.net, s && s.status(), s && s.canAct(), s && s.peers] : null;
-    return JSON.stringify([ui.screen, core, ui.placing, ui.resultShown, settings, net]);
+    return JSON.stringify([ui.screen, core, ui.placing, ui.resultShown, settings, net, pickHeld(), m && m.thinLevel]);
   }
 
   function syncDom() {
@@ -1578,6 +1617,13 @@
       changed('wobble');
     });
   });
+  document.querySelectorAll('#seg-long button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.longRound = b.dataset.long;
+      settings = A.sanitizeSettings(settings);
+      changed('longRound');
+    });
+  });
   document.querySelectorAll('#seg-gift button').forEach(function (b) {
     b.addEventListener('click', function () {
       settings.gift = b.dataset.gift;
@@ -1633,7 +1679,7 @@
   function structuralDiff() {
     if (!ui.m || online()) return false;
     var s = ui.m.settings;
-    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry || (s.gift || 'off') !== settings.gift));
+    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry || (s.gift || 'off') !== settings.gift || (s.longRound || 'off') !== settings.longRound));
   }
 
   function fillSettings() {
@@ -1650,6 +1696,7 @@
     document.querySelectorAll('#seg-wobble button').forEach(function (b) { b.classList.toggle('on', b.dataset.wobble === settings.wobble); });
     document.querySelectorAll('#seg-aim button').forEach(function (b) { b.classList.toggle('on', b.dataset.aim === settings.aimMode); });
     document.querySelectorAll('#seg-gift button').forEach(function (b) { b.classList.toggle('on', b.dataset.gift === settings.gift); });
+    document.querySelectorAll('#seg-long button').forEach(function (b) { b.classList.toggle('on', b.dataset.long === settings.longRound); });
     document.querySelectorAll('#seg-miss button').forEach(function (b) { b.classList.toggle('on', b.dataset.miss === settings.miss); });
     $('row-miss').style.display = settings.aimMode === 'bar' ? '' : 'none';
     $('set-apply').style.display = structuralDiff() ? '' : 'none';

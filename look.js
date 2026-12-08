@@ -390,6 +390,41 @@
     g.restore();
   }
 
+  // 살얼음(긴 판 막이): 단계마다 판이 짙은 물빛으로 비치고 금이 는다
+  var thinCracks = null;
+  function drawThinIce(g, W, H, level, u, now) {
+    g.save();
+    g.beginPath();
+    g.rect(0, 0, W, H);
+    g.clip();
+    var a = Math.min(0.38, 0.1 + level * 0.045);
+    g.fillStyle = 'rgba(20, 90, 150,' + a + ')';
+    g.fillRect(0, 0, W, H);
+    if (!thinCracks) {
+      var r = rng(4096);
+      thinCracks = [];
+      for (var k = 0; k < 40; k++) {
+        var x = r() * W, y = r() * H, pts = [[x, y]];
+        for (var j = 0; j < 6; j++) { x += (r() - 0.5) * 70; y += (r() - 0.5) * 70; pts.push([x, y]); }
+        thinCracks.push(pts);
+      }
+    }
+    var n = Math.min(thinCracks.length, 4 + level * 4);
+    g.strokeStyle = 'rgba(235, 248, 255, 0.85)';
+    g.lineWidth = 1.6 * u;
+    for (var i = 0; i < n; i++) {
+      g.beginPath();
+      thinCracks[i].forEach(function (p, idx) { if (idx) g.lineTo(p[0], p[1]); else g.moveTo(p[0], p[1]); });
+      g.stroke();
+    }
+    // 가장자리가 숨 쉬듯 빛난다(지금 미끄럽다)
+    var pulse = 0.5 + 0.5 * Math.sin(now / 300);
+    g.strokeStyle = 'rgba(150, 220, 255,' + (0.35 + 0.4 * pulse) + ')';
+    g.lineWidth = 6 * u;
+    g.strokeRect(0, 0, W, H);
+    g.restore();
+  }
+
   // 얼음판 증강: 그 절반이 더 미끄럽다(파란 윤기와 줄무늬)
   function drawSlick(g, W, y0, h, u) {
     g.save();
@@ -634,6 +669,10 @@
         } else if (kind === 'mine') {
           burst(0.5, 0.8, 300, 0.6, 0, 'lowpass');
           tone('sine', 120, 40, 0.4, 0.6);
+        } else if (kind === 'crack') {
+          // 얼음 금 가는 소리
+          [0, 0.05, 0.11].forEach(function (d) { burst(0.05, 0.4 * k, 3200 + d * 9000, 3, d, 'bandpass'); });
+          tone('sine', 1800, 600, 0.25, 0.12 * k, 0.02);
         } else if (kind === 'pick') {
           tone('square', 880, 1320, 0.09, 0.14);
         } else if (kind === 'flick') {
@@ -660,6 +699,7 @@
     drawSnowfall: drawSnowfall,
     drawIceBoard: drawIceBoard,
     drawSlick: drawSlick,
+    drawThinIce: drawThinIce,
     drawIceHole: drawIceHole,
     drawSnowDrift: drawSnowDrift,
     drawTreeTop: drawTreeTop,

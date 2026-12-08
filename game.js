@@ -97,6 +97,8 @@
     s.miss = src.miss === 'scale' ? 'scale' : 'chance';
     // 선물: 바로 받기(기본, 12/8 16시 15분 오너) / 세 장에서 고르기 / 없음
     s.gift = GIFT_MODES.indexOf(src.gift) >= 0 ? src.gift : 'instant';
+    // 긴 판: 살얼음(기본) / 없음. 12/8 4판 고침(Liz가 임시로 정함)
+    s.longRound = src.longRound === 'off' ? 'off' : 'thin';
     // 증강 묶음: 전부(기본, 열다섯) / 견본 다섯. 예전 설정의 trial 칸은 이제 쓰지 않는다
     s.pool = src.pool === 'sample' ? 'sample' : 'all';
     return s;
@@ -124,6 +126,13 @@
   // 틀어짐 굴림의 난수도 밖에서 받는다(경기 씨앗 난수를 쓰면 두 기기 상태가 어긋난다)
   var AIM_MODES = ['bar', 'wobble'];
   var GIFT_MODES = ['instant', 'pick', 'off'];
+  // 살얼음: 한 판에서 친 횟수가 start 에 닿으면 판 전체가 미끄러워지기 시작해 every 샷마다 한 단계씩 더 미끄러워진다.
+  // 단계마다 마찰과 속도에 비례한 줄어듦을 같이 mul 로 나눠, 같은 힘에 가는 거리가 mul 배가 된다. limit 샷이면 판이 끝난다
+  // 시작 값 24샷·4샷마다에서 시험으로 고쳤다: 아무렇게나 치는 판의 16%에 걸려서 36샷·3샷마다로(2.4%, 만근추끼리 가장 긴 판 49샷)
+  var THIN = { start: 36, every: 3, mul: 1.5, limit: 100, maxLevel: 12 };
+  function thinOn(m) { return m.mode === 'match' && m.settings.longRound === 'thin'; } // 예전 판이 저장한 경기(칸 없음)는 살얼음 없이
+  function thinLevelFor(n) { return n >= THIN.start ? Math.min(THIN.maxLevel, 1 + Math.floor((n - THIN.start) / THIN.every)) : 0; }
+  function thinFactor(m) { return m.thinLevel ? Math.pow(THIN.mul, m.thinLevel) : 1; }
   var BAR = {
     zone: { low: 0.3, mid: 0.2, high: 0.12 }, // 가운데 칸 너비(막대 전체에 대한 몫)
     maxDeg: { low: 8, mid: 14, high: 20 }, // 막대 끝에서 떼고 틀어졌을 때의 각
@@ -330,6 +339,8 @@
     m.turnLoss = [false, false]; // 이번 차례에 돌을 잃었나
     m.killPicks = [0, 0]; // 이번 차례에 킬한 샷 수(킬하면 고른다)
     m.giftPicks = [0, 0]; // 선물 "세 장에서 고르기": 차례가 끝나면 열 고르기 수
+    m.roundShots = 0; // 이번 판에 친 횟수(살얼음과 한 판 한도)
+    m.thinLevel = 0; // 살얼음 단계(0 이면 없음)
     m.turn = m.starter;
     m.shot = null;
     m.acc = 0;
@@ -966,7 +977,9 @@
 
   function physicsStep(m) {
     var stones = m.stones;
-    var decel = C.DECEL / m.settings.slide;
+    var tf = thinFactor(m); // 살얼음: 단계마다 미끄러워진다
+    var decel = C.DECEL / m.settings.slide / tf;
+    var damp = C.DAMP / tf;
     var e = m.settings.bounce;
     var i, j, s;
     var ice = iceOf(m); // 얼음판. 없으면 null
@@ -987,7 +1000,7 @@
             if (sx * sx + sy * sy < swamps[si].r * swamps[si].r) { dec = decel * BY_ID.swamp.value.friction; break; } // 늪이 얼음판보다 먼저
           }
         }
-        var ns = sp - dec * DT - C.DAMP * sp * DT;
+        var ns = sp - dec * DT - damp * sp * DT;
         if (ns <= 0) { s.vx = 0; s.vy = 0; }
         else {
           s.vx *= ns / sp;
@@ -1228,21 +1241,23 @@
       return;
     }
 
-    // 3. 승패
+    // 3. 승패. 살얼음을 켠 경기는 한 판 한도(THIN.limit 샷)에 닿으면 남은 돌이 많은 쪽이 가져가고, 같으면 그 판을 다시 한다
+    if (m.roundShots !== undefined) m.roundShots++;
     var a0 = aliveCount(m, 0);
     var a1 = aliveCount(m, 1);
-    if (a0 === 0 || a1 === 0) {
+    var atLimit = thinOn(m) && m.roundShots >= THIN.limit && a0 > 0 && a1 > 0;
+    if (a0 === 0 || a1 === 0 || atLimit) {
       m.shot = null;
       dropClones();
-      if (a0 === 0 && a1 === 0) {
-        m.lastRound = { winner: null, redo: true };
+      if ((a0 === 0 && a1 === 0) || (atLimit && a0 === a1)) {
+        m.lastRound = { winner: null, redo: true, limit: atLimit };
         m.phase = 'roundOver';
-        emit(m, { type: 'roundOver', winner: null, redo: true });
+        emit(m, { type: 'roundOver', winner: null, redo: true, limit: atLimit });
         return;
       }
-      var w = a0 > 0 ? 0 : 1;
+      var w = atLimit ? (a0 > a1 ? 0 : 1) : a0 > 0 ? 0 : 1;
       m.wins[w]++;
-      m.lastRound = { winner: w, redo: false };
+      m.lastRound = { winner: w, redo: false, limit: atLimit };
       if (m.wins[w] >= C.WINS_NEEDED) {
         m.winner = w;
         m.phase = 'matchOver';
@@ -1252,6 +1267,15 @@
         emit(m, { type: 'roundOver', winner: w, redo: false });
       }
       return;
+    }
+
+    // 살얼음: 단계가 오르면 알린다(다음 샷부터 미끄러워진다)
+    if (thinOn(m)) {
+      var lv = thinLevelFor(m.roundShots);
+      if (lv > (m.thinLevel || 0)) {
+        m.thinLevel = lv;
+        emit(m, { type: 'thinIce', level: lv, shots: m.roundShots, limit: THIN.limit });
+      }
     }
 
     // 킬하면 고른다: 내 차례에 상대 돌을 실제로 떨어뜨린 샷(낙하산으로 돌아온 돌은 안 센다)
@@ -1407,7 +1431,7 @@
 
   return {
     // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
-    BUILD: '2026-12-08e',
+    BUILD: '2026-12-08f',
     W: W,
     H: H,
     DT: DT,
@@ -1436,6 +1460,9 @@
     windOf: windOf,
     wobbleAngle: wobbleAngle,
     GIFT: GIFT,
+    THIN: THIN,
+    thinLevelFor: thinLevelFor,
+    thinFactor: thinFactor,
     GIFT_MODES: GIFT_MODES,
     giftRadius: giftRadius,
     giftFree: giftFree,
