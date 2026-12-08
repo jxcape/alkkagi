@@ -16,7 +16,16 @@
   var BAR_SPACE = 92; // 판 위아래에 사람 띠와 당길 여백으로 비워 두는 최소 높이(px)
   var MOAT = 10; // 판 둘레의 물(px). 가장자리 밖으로 나가면 빠진다는 것이 보이게
   var LOOK = window.AlkLook; // 크리스마스 판 그림과 소리(look.js)
+  var MAPG = window.AlkMaps; // 6판 바다·숲 판 그림, 솟는 벽과 맵 증강 그림(maps.js)
   var SOUND = LOOK.sound;
+  var MAP_NAMES = { xmas: '크리스마스', sea: '바다', forest: '숲' };
+  // 긴 판 막이의 이름(규칙은 같고 맵마다 이름과 색만 다르다)
+  var THIN_NAMES = { xmas: ['살얼음', '판이 점점 미끄러워진다', '#a8e4ff'], sea: ['썰물', '물이 빠져 점점 잘 나간다', '#ffe0a3'], forest: ['이슬', '풀이 젖어 점점 미끄러워진다', '#c8f0ff'] };
+  function mapNow(m) { return m ? A.mapOf(m) : 'xmas'; }
+  function augName(id) { return A.augName(ui.m || { settings: {} }, id); }
+  var GIFT_WORD = { xmas: '선물', sea: '보물', forest: '열매' };
+  var WALL_WORD = { xmas: '눈 벽', sea: '암초', forest: '통나무' };
+  var WALL_DUST = { xmas: ['#ffffff', '#d6ecff', '#9fd3f5'], sea: ['#cfd8dc', '#ff8a80', '#ffffff'], forest: ['#8d6e63', '#a1887f', '#c5e1a5'] };
 
   function $(id) { return document.getElementById(id); }
   var canvas = $('board');
@@ -65,6 +74,7 @@
     effects: [],
     bigs: [], // 화면 가운데 큰 글자 { text, sub, color, start, dur }
     shake: null, // 화면 흔들림 { start, dur, amp }
+    wallRise: {}, // 솟는 벽이 솟기 시작한 때(벽 번호마다, 그리기만 쓴다)
     freezeUntil: 0, // 짧게 멈췄다 가는 때(보이는 쪽만. 규칙 계산은 그대로)
     resultShown: false,
     resultTimer: null,
@@ -319,7 +329,7 @@
     if (!show) return;
     if (ui.aim && ui.m) ui.aim.spec = A.barSpec(ui.m, ui.aim.owner, ui.aim.k) || ui.aim.spec; // 걸기를 켜고 끄면 바로 막대가 바뀐다
     var spec = ui.aim ? ui.aim.spec : ui.strike.spec;
-    var betNow = !!(ui.aim && spec.bet);
+    var betNow = !!(ui.aim && (spec.bet || spec.stung));
     if (strikeShown.bet !== betNow) { $('strike-panel').classList.toggle('bet', betNow); strikeShown.bet = betNow; }
     var zoneKey = spec.zone.toFixed(4);
     if (strikeShown.zone !== zoneKey) {
@@ -334,7 +344,7 @@
     var mk = $('strike-marker');
     if (pos === null) { if (strikeShown.pos !== 'none') { mk.style.display = 'none'; strikeShown.pos = 'none'; } }
     else { mk.style.display = ''; mk.style.left = pos * 100 + '%'; strikeShown.pos = pos; }
-    var text = ui.strike ? ui.strike.text : betNow ? '판돈! 킬하면 증강 둘, 못 하면 하나 잃는다' : ui.hold ? '가운데 칸에서 떼기' : '치기를 누르고 있다가 가운데 칸에서 떼기';
+    var text = ui.strike ? ui.strike.text : betNow ? (spec.stung ? '벌에 쏘였다! 막대가 빠르고 가운데 칸이 좁다' : '판돈! 킬하면 증강 둘, 못 하면 하나 잃는다') : ui.hold ? '가운데 칸에서 떼기' : '치기를 누르고 있다가 가운데 칸에서 떼기';
     if (strikeShown.text !== text) {
       var hint = $('strike-hint');
       hint.textContent = text;
@@ -457,7 +467,7 @@
           // 물에 빠지는 순간: 물보라, 물결, 큰 글자, 짧게 멈췄다 간다
           burstParticles('splash', e.x, e.y, 18, 160, ['#e3f4ff', '#9fd3f5', '#ffffff'], 700);
           effect('ripple', { x: e.x, y: e.y, r: (e.r || 23) * 1.2, dur: 800 });
-          bigText('퐁당!', e.player === 0 ? '#9fb3c8' : '#ffffff', NAMES[e.player] + ' 돌이 빠졌다', 1000);
+          bigText('퐁당!', e.player === 0 ? '#9fb3c8' : '#ffffff', NAMES[e.player] + ' 돌이 ' + (mapNow(m) === 'sea' ? '깊은 바다에 빠졌다' : mapNow(m) === 'forest' ? '개울에 빠졌다' : '빠졌다'), 1000);
           ui.freezeUntil = Math.max(ui.freezeUntil, performance.now() + 110);
           ui.pickHoldUntil = performance.now() + 800;
           SOUND.play('fall');
@@ -498,7 +508,7 @@
           effect('flash', { x: e.x, y: e.y, r: e.r, dur: 420 });
           burstParticles('confetti', e.x, e.y, 26, 260, ['#ff5252', '#ffd54f', '#ffffff', '#ff9100'], 800);
           ui.shake = { start: performance.now(), dur: 320, amp: 7 };
-          toast('지뢰가 터졌다!', '#d84315');
+          toast(augName('mine') + '가 터졌다!', '#d84315');
           SOUND.play('mine');
           break;
         case 'gift': {
@@ -507,12 +517,12 @@
           var ga = e.id && A.BY_ID[e.id];
           var who = NAMES[e.player];
           if (ga) {
-            bigText('선물!', '#ffd54f', who + ' · ' + ga.name + (ga.target === 'stone' ? ' (닿은 돌)' : ''), 1500);
-            if (isFinite(e.x)) effect('name', { x: e.x, y: e.y, text: ga.name, color: ga.color, dur: 1200 });
+            bigText(GIFT_WORD[mapNow(m)] + '!', '#ffd54f', who + ' · ' + augName(ga.id) + (ga.target === 'stone' ? ' (닿은 돌)' : ''), 1500);
+            if (isFinite(e.x)) effect('name', { x: e.x, y: e.y, text: augName(ga.id), color: ga.color, dur: 1200 });
           } else if (e.mode === 'pick') {
-            bigText('선물!', '#ffd54f', who + ' · 차례가 끝나면 세 장에서 고른다', 1500);
+            bigText(GIFT_WORD[mapNow(m)] + '!', '#ffd54f', who + ' · 차례가 끝나면 세 장에서 고른다', 1500);
           } else {
-            bigText('선물!', '#ffd54f', who + ' · 더 받을 것이 없다', 1200);
+            bigText(GIFT_WORD[mapNow(m)] + '!', '#ffd54f', who + ' · 더 받을 것이 없다', 1200);
           }
           ui.lastGift = { player: e.player, id: e.id || null, at: performance.now() };
           SOUND.play('gift');
@@ -530,7 +540,7 @@
           SOUND.play('gift');
           break;
         case 'betLost':
-          bigText('판돈 잃었다', '#ff8a80', NAMES[e.player] + ' · ' + (A.BY_ID[e.id] ? A.BY_ID[e.id].name : '') + ' 잃음', 1500);
+          bigText('판돈 잃었다', '#ff8a80', NAMES[e.player] + ' · ' + (A.BY_ID[e.id] ? augName(e.id) : '') + ' 잃음', 1500);
           SOUND.play('fall');
           break;
         case 'reinforce':
@@ -554,16 +564,56 @@
           }
           break;
         }
-        case 'thinIce':
-          // 살얼음: 긴 판이 끝나게 판 전체가 점점 미끄러워진다
+        case 'thinIce': {
+          // 살얼음(바다는 썰물, 숲은 이슬): 긴 판이 끝나게 판 전체가 점점 잘 나간다
+          var tn = THIN_NAMES[mapNow(m)];
           if (e.level === 1) {
-            bigText('살얼음!', '#a8e4ff', '판이 점점 미끄러워진다', 1700);
-            later.push([e.limit + '샷이면 남은 돌이 많은 쪽이 이 판을 가져간다', '#a8e4ff']);
+            bigText(tn[0] + '!', tn[2], tn[1], 1700);
+            later.push([e.limit + '샷이면 남은 돌이 많은 쪽이 이 판을 가져간다', tn[2]]);
             ui.shake = { start: performance.now(), dur: 300, amp: 4 };
           } else {
-            later.push(['살얼음 ' + e.level + '단계 · 더 미끄럽다', '#a8e4ff']);
+            later.push([tn[0] + ' ' + e.level + '단계 · 더 잘 나간다', tn[2]]);
           }
           SOUND.play('crack', e.level === 1 ? 1 : 0.6);
+          break;
+        }
+        // ---------- 6판: 맵 요소 ----------
+        case 'wallUp':
+          burstParticles('splash', e.x, e.y, 14, 140, WALL_DUST[mapNow(m)], 600);
+          later.push([josa(WALL_WORD[mapNow(m)], '이', '가') + ' 솟았다', '#ffcc33']);
+          ui.wallRise[e.wallId] = performance.now();
+          SOUND.play('thud', 0.5);
+          break;
+        case 'wallHit':
+          effect('thud', { x: e.x, y: e.y, r: 22, dur: 360 });
+          burstParticles('splash', e.x, e.y, e.broken ? 22 : 8, e.broken ? 200 : 110, WALL_DUST[mapNow(m)], 520);
+          if (e.broken) later.push([josa(WALL_WORD[mapNow(m)], '이', '가') + ' 부서졌다', '#ffcc33']);
+          SOUND.play(e.broken ? 'crack' : 'hit', 0.6);
+          break;
+        case 'tree':
+          burstParticles('splash', e.x, e.y, 8, 90, ['#66bb6a', '#a5d6a7', '#8d6e63'], 500);
+          SOUND.play('thud', 0.35 + 0.4 * e.power);
+          break;
+        case 'chimney':
+          burstParticles('splash', e.x, e.y, 10, 90, ['#e0e0e0', '#bdbdbd', '#ffffff'], 600);
+          burstParticles('splash', e.tx, e.ty, 14, 130, ['#e0e0e0', '#bdbdbd', '#ffffff'], 700);
+          effect('name', { x: e.tx, y: e.ty, text: '굴뚝!', color: '#ff8a65', dur: 800 });
+          SOUND.play('flick', 0.8);
+          break;
+        case 'whirl':
+          effect('ripple', { x: e.x, y: e.y, r: 40, dur: 600 });
+          burstParticles('splash', e.tx, e.ty, 14, 150, ['#b3e5fc', '#ffffff', '#4fc3f7'], 600);
+          effect('name', { x: e.tx, y: e.ty, text: '빙글!', color: '#4fc3f7', dur: 800 });
+          SOUND.play('flick', 1);
+          break;
+        case 'vine':
+          burstParticles('splash', e.x, e.y, 10, 100, ['#7cb342', '#33691e', '#c5e1a5'], 600);
+          effect('name', { x: e.x, y: e.y, text: e.broken ? '덩굴이 끊어졌다' : '감겼다!', color: '#9ccc65', dur: 900 });
+          SOUND.play(e.broken ? 'crack' : 'thud', 0.5);
+          break;
+        case 'sting':
+          bigText('벌에 쏘였다!', '#fdd835', NAMES[e.player] + ' · 다음 차례 막대가 빠르고 가운데 칸이 좁다', 1500);
+          SOUND.play('dice');
           break;
         case 'giftSpawn':
           burstParticles('sparks', e.x, e.y, 10, 120, ['#ffd54f', '#ffffff'], 500);
@@ -574,14 +624,14 @@
         case 'augment':
           toast(NAMES[e.player] + ' · ' + e.text, A.BY_ID[e.id] ? A.BY_ID[e.id].color : null);
           // 걸린 돌 위에 증강 이름이 잠깐 뜬다
-          if (A.BY_ID[e.id] && isFinite(e.x) && isFinite(e.y)) effect('name', { x: e.x, y: e.y, text: A.BY_ID[e.id].name, color: A.BY_ID[e.id].color, dur: 1000 });
+          if (A.BY_ID[e.id] && isFinite(e.x) && isFinite(e.y)) effect('name', { x: e.x, y: e.y, text: augName(e.id), color: A.BY_ID[e.id].color, dur: 1000 });
           break;
         case 'pickStart':
           if (e.mid) later.push(['판 중간 고르기', '#ffcc33']);
           break;
         case 'picked':
           SOUND.play('pick');
-          later.push([josa(NAMES[e.player], '이', '가') + ' ' + josa(A.BY_ID[e.id].name, '을', '를') + ' 골랐다', A.BY_ID[e.id].color]);
+          later.push([josa(NAMES[e.player], '이', '가') + ' ' + josa(augName(e.id), '을', '를') + ' 골랐다', A.BY_ID[e.id].color]);
           break;
         case 'turn':
           if (ui.screen !== 'match' && !online()) break;
@@ -634,11 +684,13 @@
   function drawBoardItems(m, now) {
     var u = 1 / L.scale;
     // 12/8 4판: 늪은 눈더미, 튕김 기둥은 트리, 지뢰는 불붙은 장식공. 누가 놓았든 둘 다에게 보인다
+    var mp = mapNow(m);
     (A.spotItems(m, 'swamp') || []).forEach(function (sw) {
+      if (mp === 'forest') { MAPG.drawMud(g, sw, u); label('늪', sw.x, sw.y, '#d7ccc8'); return; }
       LOOK.drawSnowDrift(g, sw, u);
       label('늪', sw.x, sw.y, '#4f7fa3');
     });
-    (A.spotItems(m, 'pillar') || []).forEach(function (pl) { LOOK.drawTreeTop(g, pl, u); });
+    (A.spotItems(m, 'pillar') || []).forEach(function (pl) { if (mp === 'forest') MAPG.drawMushroom(g, pl, u); else LOOK.drawTreeTop(g, pl, u); });
     if (A.newOn(m)) {
       // 판 덤으로 깎인 가장자리(그 띠에 들어온 움직이는 돌은 빠진다)
       for (var side = 0; side < 2; side++) {
@@ -652,12 +704,12 @@
         LOOK.drawFence(g, L.bw, fp === 0 ? L.bh : 0, fp === 0, (fmem && fmem.hits) || 0, u);
       }
     }
-    (A.spotItems(m, 'mine') || []).forEach(function (mn) { LOOK.drawFireBauble(g, mn, u, now); });
+    (A.spotItems(m, 'mine') || []).forEach(function (mn) { if (mp === 'sea') MAPG.drawSeaMine(g, mn, u, now); else LOOK.drawFireBauble(g, mn, u, now); });
     var wind = A.windOf(m);
     if (wind) {
       // 바람이 부는 쪽으로 흐르는 줄
       g.save();
-      g.strokeStyle = 'rgba(60, 120, 170, 0.4)';
+      g.strokeStyle = mp === 'sea' ? 'rgba(255, 255, 255, 0.5)' : 'rgba(60, 120, 170, 0.4)';
       g.lineWidth = 2 * u;
       var phase = (now / 1000) * 60 * wind.dir;
       for (var col = 0; col < 7; col++) {
@@ -675,6 +727,72 @@
       }
       g.restore();
     }
+  }
+
+  // 6판: 물 위에 뜨는 것(뗏목, 소용돌이)은 다른 것 아래에
+  function drawMapUnder(m, now) {
+    if (!A.mapOn(m)) return;
+    var u = 1 / L.scale;
+    (A.spotItems(m, 'raft') || []).forEach(function (it) { MAPG.drawRaft(g, it, u); });
+    (A.spotItems(m, 'whirl') || []).forEach(function (it) { MAPG.drawWhirl(g, it, u, now); });
+    (A.spotItems(m, 'chimney') || []).forEach(function (it) { MAPG.drawChimney(g, it, u, now); });
+    (A.spotItems(m, 'vine') || []).forEach(function (it) { MAPG.drawVine(g, it, u); });
+    // 썰매로 친 돌: 썰매 날 자국 두 줄
+    if (m.phase === 'moving' && m.shot && m.shot.sled) {
+      var st = stoneById(m, m.shot.stoneId);
+      if (st && st.alive) {
+        var sp = Math.hypot(st.vx, st.vy) || 1;
+        var px = -st.vy / sp, py = st.vx / sp;
+        g.save();
+        g.strokeStyle = 'rgba(229, 57, 53, 0.55)';
+        g.lineWidth = 3 * u;
+        [-0.6, 0.6].forEach(function (k) {
+          g.beginPath();
+          g.moveTo(st.x + px * st.r * k, st.y + py * st.r * k);
+          g.lineTo(st.x + px * st.r * k - st.vx * 0.25, st.y + py * st.r * k - st.vy * 0.25);
+          g.stroke();
+        });
+        g.restore();
+      }
+    }
+    // 물수제비로 친 돌: 튀는 물보라
+    if (m.phase === 'moving' && m.shot && m.shot.skip && now - (ui.lastSkip || 0) > 110) {
+      var ss = stoneById(m, m.shot.stoneId);
+      if (ss && ss.alive && Math.hypot(ss.vx, ss.vy) > 40) {
+        ui.lastSkip = now;
+        effect('ripple', { x: ss.x, y: ss.y, r: ss.r * 0.9, dur: 520 });
+        burstParticles('splash', ss.x, ss.y, 5, 70, ['#ffffff', '#b3e5fc'], 360);
+      }
+    }
+  }
+  // 나무, 벌집, 솟는 벽과 그 예고(돌보다 아래, 선물보다 위)
+  function drawMapOver(m, now) {
+    if (!A.mapOn(m)) return;
+    var u = 1 / L.scale;
+    var mp = mapNow(m);
+    (A.spotItems(m, 'hive') || []).forEach(function (it) { MAPG.drawHive(g, it, u, now); });
+    (m.trees || []).forEach(function (t) { MAPG.drawTree(g, t, u); });
+    if (m.wallPlan && m.phase !== 'roundOver' && m.phase !== 'matchOver') {
+      var R = m.settings.stoneRadius;
+      MAPG.drawWallPlan(g, m.wallPlan, A.WALL.len * R, A.WALL.thick * R, u, now);
+    }
+    (m.walls || []).forEach(function (w) {
+      var t0 = ui.wallRise[w.id];
+      var rise = t0 ? Math.min(1, (now - t0) / 380) : 1;
+      MAPG.drawWall(g, mp, w, u, now, 0.2 + 0.8 * rise);
+    });
+  }
+  // 벌집에 쏘인 사람의 돌 위에 벌이 맴돈다
+  function drawBees(m, now) {
+    if (!A.mapOn(m)) return;
+    for (var p = 0; p < 2; p++) {
+      if (!A.stungNow(m, p)) continue;
+      m.stones.forEach(function (s) { if (s.alive && s.owner === p) MAPG.drawBeesAround(g, s.x, s.y, s.r, now, s.id); });
+    }
+  }
+  function stoneById(m, id) {
+    for (var i = 0; i < m.stones.length; i++) if (m.stones[i].id === id) return m.stones[i];
+    return null;
   }
 
   function drawHoles(m) {
@@ -1016,21 +1134,32 @@
     }
     g.save();
     g.translate(sx, sy);
-    g.fillStyle = '#c3d6e6';
+    var mp = mapNow(m);
+    g.fillStyle = mp === 'xmas' ? '#c3d6e6' : MAPG.BG[mp];
     g.fillRect(-20, -20, L.w + 40, L.h + 40);
-    LOOK.drawScenery(g, L.w, L.h, L.dpr, { x: L.bx, y: L.by, w: L.sw, h: L.sh, moat: MOAT });
+    if (mp === 'xmas') LOOK.drawScenery(g, L.w, L.h, L.dpr, { x: L.bx, y: L.by, w: L.sw, h: L.sh, moat: MOAT });
+    else MAPG.drawScenery(g, mp, L.w, L.h, L.dpr, { x: L.bx, y: L.by, w: L.sw, h: L.sh, moat: MOAT });
     g.save();
     g.translate(L.cx, L.cy);
     g.rotate(L.ang);
     g.scale(L.scale, L.scale);
     g.translate(-L.bw / 2, -L.bh / 2);
     var u = 1 / L.scale;
-    LOOK.drawIceBoard(g, L.bw, L.bh, u);
-    if (m.thinLevel) LOOK.drawThinIce(g, L.bw, L.bh, m.thinLevel, u, now);
+    if (mp === 'xmas') LOOK.drawIceBoard(g, L.bw, L.bh, u);
+    else MAPG.drawBoard(g, mp, L.bw, L.bh, u);
+    if (m.thinLevel) {
+      if (mp === 'xmas') LOOK.drawThinIce(g, L.bw, L.bh, m.thinLevel, u, now);
+      else MAPG.drawThin(g, mp, L.bw, L.bh, m.thinLevel, u, now);
+    }
     drawIce(m);
     drawHoles(m);
+    drawMapUnder(m, now);
     drawBoardItems(m, now);
-    (m.gifts || []).forEach(function (gf) { LOOK.drawGift(g, gf, A.giftRadius(m), u, now, L.ang); });
+    (m.gifts || []).forEach(function (gf) {
+      if (mp === 'xmas') LOOK.drawGift(g, gf, A.giftRadius(m), u, now, L.ang);
+      else MAPG.drawGift(g, mp, gf, A.giftRadius(m), u, now, L.ang);
+    });
+    drawMapOver(m, now);
     var pulse = 0.5 + 0.5 * Math.sin(now / 260);
     // 차례인 사람 돌에 금색 테
     if (m.phase === 'aim' && !ui.drag) {
@@ -1074,6 +1203,7 @@
       g.restore();
     });
     m.stones.forEach(function (s) { if (s.alive) drawStone(s); });
+    drawBees(m, now);
     // 무거운 돌의 증강 글자(만)는 쇠띠 안쪽에
     m.stones.forEach(function (s) {
       if (!s.alive || s.mass < 3 || !s.aug || !A.BY_ID[s.aug] || !A.BY_ID[s.aug].mark) return;
@@ -1083,7 +1213,8 @@
     if (ui.drag && m.phase === 'aim') drawAim(now);
     else if (ui.aim && m.phase === 'aim') drawLocked(now);
     g.restore();
-    LOOK.drawSnowfall(g, L.w, L.h, now);
+    if (mp === 'xmas') LOOK.drawSnowfall(g, L.w, L.h, now);
+    else MAPG.drawWeather(g, mp, L.w, L.h, now);
     drawThinBadge(m);
     drawBigs(now);
     g.restore();
@@ -1092,7 +1223,7 @@
   // 살얼음 단계와 이 판에 친 횟수(판 왼쪽 위 귀퉁이, 화면 좌표)
   function drawThinBadge(m) {
     if (!m.thinLevel) return;
-    var text = '살얼음 ' + m.thinLevel + '단계 · ' + m.roundShots + '/' + A.thinLimitOf(m);
+    var text = THIN_NAMES[mapNow(m)][0] + ' ' + m.thinLevel + '단계 · ' + m.roundShots + '/' + A.thinLimitOf(m);
     g.save();
     g.font = '800 13px -apple-system, "Apple SD Gothic Neo", sans-serif';
     var w = g.measureText(text).width + 18;
@@ -1224,7 +1355,7 @@
       topEl.className = 'bar top';
       topEl.innerHTML = '<div class="row"><span class="who"><span class="dot p1"></span>백 돌은 과녁</span></div>' +
         '<div class="row"><span class="empty-note">흑 돌을 당겨 쳐 본다. 차례와 승패가 없다. 아래 줄을 옆으로 밀면 증강이 더 있다.</span></div>';
-      var row = A.AUGMENTS.filter(function (a) { return !a.excluded && (!a.newSet || A.newOn(m)); }).map(function (a) {
+      var row = A.AUGMENTS.filter(function (a) { return m.sandboxOn[a.id] !== undefined; }).map(function (a) {
         var on = m.sandboxOn[a.id];
         var st = '';
         if (on) {
@@ -1232,7 +1363,7 @@
           if (info && info.status) st = ' · ' + info.status;
           if (info && info.stone !== null) st = ' · ' + (info.stone + 1) + '번 돌';
         }
-        return '<button class="chip-btn' + (on ? ' on' : '') + '" style="--c:' + a.color + '" data-sandbox="' + a.id + '">' + esc(a.name) + esc(st) + '</button>';
+        return '<button class="chip-btn' + (on ? ' on' : '') + '" style="--c:' + a.color + '" data-sandbox="' + a.id + '">' + esc(augName(a.id)) + esc(st) + '</button>';
       }).join('');
       var oldRow = bottomEl.querySelector('.row.scroll');
       var keepScroll = oldRow ? oldRow.scrollLeft : 0; // 다시 그려도 밀어 둔 자리를 지킨다
@@ -1253,7 +1384,7 @@
       el.innerHTML =
         '<div class="row"><span class="who"><span class="dot p' + p + '"></span>' + NAMES[p] + (me === p ? ' <span class="me-tag">나</span>' : '') + '</span>' + pipsHtml(m.wins[p]) +
         '<span class="count">남은 돌 ' + A.aliveCount(m, p) + '</span><span class="turn-pill">' + esc(pill) + '</span></div>' +
-        '<div class="row scroll">' + (chips || '<span class="empty-note">증강 없음</span>') + synPills(m, p) + '</div>';
+        '<div class="row scroll">' + (chips || '<span class="empty-note">증강 없음</span>') + synPills(m, p) + (A.stungNow(m, p) ? '<span class="syn-pill on" style="--c:#f9a825">벌에 쏘임</span>' : '') + '</div>';
       var row = el.querySelector('.row.scroll');
       if (row) row.scrollLeft = row.scrollWidth; // 가장 최근에 고른 것이 보이게
     }
@@ -1270,7 +1401,7 @@
   var GRADE_CLASS = { silver: 'g-silver', gold: 'g-gold', prism: 'g-prism' };
 
   function whereText(a) {
-    return a.target === 'stone' ? '돌 하나에 붙는다' : a.target === 'spot' ? '판의 한 자리에 뚫는다' : '나에게 붙는다';
+    return a.target === 'stone' ? '돌 하나에 붙는다' : a.target === 'spot' ? (a.spotKind === 'hole' ? '판의 한 자리에 뚫는다' : '판의 한 자리를 골라 놓는다') : '나에게 붙는다';
   }
   var AXIS = { survive: ['생존', '#2e9e5b'], attack: ['공격', '#e0422f'], board: ['판', '#2a7fd4'], gamble: ['도박', '#9b59b6'] };
   // 같은 축 덤(같은 축 두 장이면 켜진다)
@@ -1287,10 +1418,16 @@
     var ax = AXIS[a.axis];
     return ax ? '<span class="axis-tag" style="--ac:' + ax[1] + '">' + ax[0] + '</span>' : '';
   }
+  // 맵 전용 카드에 붙이는 작은 맵 표시
+  function mapTag(a) {
+    if (!a.map || !ui.m || !A.mapOn(ui.m)) return '';
+    return '<span class="map-tag map-' + a.map + '">' + MAP_NAMES[a.map] + '</span>';
+  }
   function cardFront(id) {
     var a = A.BY_ID[id];
-    return '<div class="face front" style="--c:' + a.color + '">' + axisTag(a) + '<span class="pmark">' + esc(a.mark || a.name.charAt(0)) + '</span>' +
-      '<div class="pname">' + esc(a.name) + '</div><div class="pshort">' + esc(a.short || a.desc) + '</div><div class="pwhere">' + esc(whereText(a)) + '</div></div>';
+    var nm = augName(id);
+    return '<div class="face front" style="--c:' + a.color + '">' + axisTag(a) + mapTag(a) + '<span class="pmark">' + esc(a.mark || nm.charAt(0)) + '</span>' +
+      '<div class="pname">' + esc(nm) + '</div><div class="pshort">' + esc(A.augText(ui.m || { settings: {} }, id, 'short') || a.desc) + '</div><div class="pwhere">' + esc(whereText(a)) + '</div></div>';
   }
   function setCard(btn, id) {
     var a = A.BY_ID[id];
@@ -1318,7 +1455,7 @@
     if (placing) {
       var pa = A.BY_ID[ui.placing];
       panel.style.setProperty('--c', pa.color);
-      $('place-msg').textContent = pa.target === 'spot' ? josa(pa.name, '을', '를') + ' ' + (pa.placeVerb || '놓을') + ' 자리를 판에서 누르세요' + (pa.spotKind === 'reinforce' ? '(내 쪽 절반)' : '') : josa(pa.name, '을', '를') + ' 붙일 ' + NAMES[m.pick.player] + ' 돌을 판에서 누르세요';
+      $('place-msg').textContent = pa.target === 'spot' ? josa(augName(pa.id), '을', '를') + ' ' + (pa.placeVerb || '놓을') + ' 자리를 판에서 누르세요' + (pa.spotKind === 'reinforce' ? '(내 쪽 절반)' : pa.spotKind === 'chimney' ? '(맞은편에 짝이 생긴다)' : '') : josa(augName(pa.id), '을', '를') + ' 붙일 ' + NAMES[m.pick.player] + ' 돌을 판에서 누르세요';
     }
     if (!show) return;
     var p = m.pick.player;
@@ -1464,7 +1601,12 @@
     }
     $('title').textContent = title;
     var s = settings;
-    $('title-settings').textContent = '지금 설정: 돌 ' + s.stoneCount + '개 · ' + (s.pickMode === 'both' ? '둘 다 고른다' : '진 사람만 고른다') + ' · 힘 ' + s.power.toFixed(2) + ' · 미끄러짐 ' + s.slide.toFixed(2) + ' · 튕김 ' + s.bounce.toFixed(2) + ' · ' + WHEN_NAMES[s.pickWhen] + (s.pool === 'sample' ? ' · 견본 다섯' : '');
+    document.querySelectorAll('#seg-map button').forEach(function (b) {
+      b.classList.toggle('on', s.mapEls === 'on' && b.dataset.map === s.map);
+      b.disabled = s.mapEls !== 'on';
+    });
+    $('map-note').textContent = s.mapEls === 'on' ? '' : '설정에서 맵 요소를 뺐다(크리스마스 판, h와 같은 규칙)';
+    $('title-settings').textContent = '지금 설정: ' + (s.mapEls === 'on' ? MAP_NAMES[s.map] + ' 맵 · ' : '맵 요소 빼기 · ') + '돌 ' + s.stoneCount + '개 · ' + (s.pickMode === 'both' ? '둘 다 고른다' : '진 사람만 고른다') + ' · 힘 ' + s.power.toFixed(2) + ' · 미끄러짐 ' + s.slide.toFixed(2) + ' · 튕김 ' + s.bounce.toFixed(2) + ' · ' + WHEN_NAMES[s.pickWhen] + (s.pool === 'sample' ? ' · 견본 다섯' : '');
   }
 
   var WHEN_NAMES = { kill: '킬하면 고르기', every3: '각자 3번마다 고르기', every2: '각자 2번마다 고르기', loss: '돌 잃을 때 고르기', start: '판 시작에만 고르기' };
@@ -1798,6 +1940,23 @@
       changed('newAugs');
     });
   });
+  document.querySelectorAll('#seg-mapels button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.mapEls = b.dataset.mapels;
+      settings = A.sanitizeSettings(settings);
+      changed('mapEls');
+    });
+  });
+  // 시작하는 곳의 맵 단추(한 기기로 하기, 방 만들기, 증강 시험이 이 맵으로 시작한다)
+  document.querySelectorAll('#seg-map button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.map = b.dataset.map;
+      settings = A.sanitizeSettings(settings);
+      saveSettings();
+      ui.sig = '';
+      renderHeader();
+    });
+  });
   document.querySelectorAll('#seg-size button').forEach(function (b) {
     b.addEventListener('click', function () {
       settings.boardSize = b.dataset.size;
@@ -1875,7 +2034,7 @@
   function structuralDiff() {
     if (!ui.m || online()) return false;
     var s = ui.m.settings;
-    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry || (s.gift || 'off') !== settings.gift || (s.longRound || 'off') !== settings.longRound || (s.newAugs || 'off') !== settings.newAugs)) || (s.boardSize || 'normal') !== settings.boardSize;
+    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool || s.carry !== settings.carry || (s.gift || 'off') !== settings.gift || (s.longRound || 'off') !== settings.longRound || (s.newAugs || 'off') !== settings.newAugs)) || (s.boardSize || 'normal') !== settings.boardSize || (s.mapEls || 'off') !== settings.mapEls || (s.mapEls === 'on' && s.map !== settings.map);
   }
 
   function fillSettings() {
@@ -1895,6 +2054,7 @@
     document.querySelectorAll('#seg-long button').forEach(function (b) { b.classList.toggle('on', b.dataset.long === settings.longRound); });
     document.querySelectorAll('#seg-size button').forEach(function (b) { b.classList.toggle('on', b.dataset.size === settings.boardSize); });
     document.querySelectorAll('#seg-newaug button').forEach(function (b) { b.classList.toggle('on', b.dataset.newaug === settings.newAugs); });
+    document.querySelectorAll('#seg-mapels button').forEach(function (b) { b.classList.toggle('on', b.dataset.mapels === settings.mapEls); });
     document.querySelectorAll('#seg-orient button').forEach(function (b) { b.classList.toggle('on', b.dataset.orient === settings.orient); });
     document.querySelectorAll('#seg-miss button').forEach(function (b) { b.classList.toggle('on', b.dataset.miss === settings.miss); });
     $('row-miss').style.display = settings.aimMode === 'bar' ? '' : 'none';

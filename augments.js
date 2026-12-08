@@ -6,7 +6,10 @@
  *   grade    'silver' 은 / 'gold' 금(12/8 오후부터 무지개 없음). 고르기가 열릴 때 등급을 굴려 세 장이 같은 등급으로 나온다
  *   axis     축: 'survive' 생존 / 'attack' 공격 / 'board' 판 / 'gamble' 도박
  *   excluded true 면 묶음에서 뺀 것(선택지와 시험판에 안 나온다. 코드는 남긴다)
- *   spotKind 판의 자리에 거는 것의 종류: hole 구멍 / mine 지뢰 / pillar 튕김 기둥 / swamp 늪
+ *   spotKind 판의 자리에 거는 것의 종류: hole 구멍 / mine 지뢰 / pillar 튕김 기둥 / swamp 늪 / reinforce 지원군
+ *            6판: chimney 굴뚝 / raft 뗏목 / whirl 소용돌이 / vine 덩굴 / hive 벌집
+ *   map      6판: 맵 요소를 넣은 경기에서 이 맵에서만 뜬다('xmas' 크리스마스 / 'sea' 바다 / 'forest' 숲). mapName·mapDesc·mapShort 는 그 맵에서 쓰는 이름과 글
+ *   mapSet   6판에 새로 만든 맵 증강. 설정 "맵 요소: 빼기"면 안 나온다
  *   aim      화면의 겨냥에 거는 값. wobble(흔들림 폭 배수)
  *   target   'stone' 이면 고른 사람이 자기 돌 하나에 붙인다. 'player' 면 사람에게 붙는다.
  *            'spot' 이면 판의 자리 하나에 건다(고르는 자료에 spot: { x, y }, 경기 끝까지 남는다)
@@ -327,6 +330,7 @@
     {
       id: 'ice',
       no: 16,
+      map: 'xmas', // 6판: 맵 요소를 넣으면 크리스마스 맵에서만 뜬다
       name: '얼음판',
       desc: '상대 쪽 절반이 미끄러워진다.',
       short: '상대 쪽 절반이 미끄러워진다.', // 고르는 카드에 쓰는 짧은 글
@@ -340,6 +344,7 @@
     {
       id: 'hole',
       no: 17,
+      map: 'xmas',
       name: '구멍',
       desc: '내가 고른 자리에 구멍 하나를 뚫는다. 누구 돌이든 빠지면 떨어진 것이다.',
       short: '고른 자리에 구멍. 누구 돌이든 빠지면 탈락.', // 고르는 카드에 쓰는 짧은 글
@@ -386,6 +391,10 @@
     {
       id: 'wind',
       no: 30,
+      map: 'sea',
+      mapName: '물살', // 6판 바다 맵에서 쓰는 이름과 글
+      mapDesc: '판 전체에 내 쪽에서 상대 쪽으로 물살이 흐른다. 구르는 돌은 누구 것이든 상대 쪽 가장자리로 계속 조금 밀린다. 둘 다 가지면 서로 지워진다.',
+      mapShort: '구르는 돌이 모두 상대 쪽으로 조금씩 떠밀린다.',
       name: '뒷바람',
       desc: '판 전체에 내 쪽에서 상대 쪽으로 바람이 분다. 구르는 돌은 누구 것이든 상대 쪽 가장자리로 계속 조금 밀린다. 둘 다 가지면 서로 지워진다.',
       short: '구르는 돌이 모두 상대 쪽으로 조금씩 밀린다.',
@@ -399,6 +408,10 @@
     {
       id: 'mine',
       no: 52,
+      map: 'sea',
+      mapName: '기뢰',
+      mapDesc: '고른 자리에 기뢰를 띄운다. 둘 다에게 보인다. 누구 돌이든 닿으면 터져 둘레의 돌을 밀어내고 사라진다.',
+      mapShort: '고른 자리에 기뢰. 닿으면 터져 둘레를 밀어낸다.',
       name: '지뢰',
       desc: '고른 자리에 지뢰를 놓는다. 둘 다에게 보인다. 누구 돌이든 닿으면 터져 둘레의 돌을 밀어내고 사라진다.',
       short: '고른 자리에 지뢰. 닿으면 터져 둘레를 밀어낸다.',
@@ -414,6 +427,10 @@
     {
       id: 'pillar',
       no: 29,
+      map: 'forest',
+      mapName: '튕김 버섯',
+      mapDesc: '고른 자리에 안 움직이는 버섯이 돋는다. 닿은 돌은 들어온 것보다 세게 튕겨 나간다.',
+      mapShort: '고른 자리에 버섯. 닿으면 더 세게 튕겨 나간다.',
       name: '튕김 기둥',
       desc: '고른 자리에 안 움직이는 기둥을 박는다. 닿은 돌은 들어온 것보다 세게 튕겨 나간다.',
       short: '고른 자리에 기둥. 닿으면 더 세게 튕겨 나간다.',
@@ -429,6 +446,7 @@
     {
       id: 'swamp',
       no: 51,
+      map: 'forest',
       name: '늪',
       desc: '고른 자리에 웅덩이를 놓는다. 그 위에서는 돌이 거의 미끄러지지 않아, 들어온 돌이 선다.',
       short: '고른 자리에 늪. 들어온 돌이 선다.',
@@ -544,6 +562,123 @@
           return h >= 2 ? '이번 판 부서짐' : '남은 막이 ' + (2 - h);
         }
       }
+    },
+    // ---------- 12/9 6판: 맵별 증강(임시로 고른 묶음, 쳐 보고 바꾼다). 설정 "맵 요소: 빼기"면 묶음과 시험판에서 빠진다 ----------
+    {
+      id: 'chimney',
+      no: 53,
+      name: '굴뚝',
+      desc: '고른 자리와, 판 가운데를 사이에 둔 맞은편 자리에 굴뚝 한 쌍이 생긴다. 움직이는 돌이 한쪽에 들어가면 다른 쪽에서 같은 방향, 같은 빠르기로 나온다. 누구 돌이든 통한다.',
+      short: '굴뚝 한 쌍. 한쪽에 들어간 돌이 맞은편에서 나온다.',
+      grade: 'gold',
+      axis: 'board',
+      map: 'xmas',
+      mapSet: true,
+      target: 'spot',
+      spotKind: 'chimney',
+      placeVerb: '세울',
+      color: '#b23a2e',
+      mark: '굴',
+      value: { r: 0.95 } // 굴뚝 반지름(돌 반지름 배). 돌 가운데가 들어가면 맞은편으로
+    },
+    {
+      id: 'sled',
+      no: 55,
+      name: '썰매',
+      desc: '띠의 "썰매"를 켜고 치면 그 돌은 돌이나 벽에 닿을 때까지 느려지지 않는다. 아무것도 못 맞히면 그대로 미끄러져 빠진다. 닿은 뒤에는 보통처럼 선다. 한 번 치면 꺼진다.',
+      short: '켜고 치면 닿을 때까지 안 느려진다. 못 맞히면 빠진다.',
+      grade: 'silver',
+      axis: 'attack',
+      map: 'xmas',
+      mapSet: true,
+      target: 'player',
+      color: '#e53935',
+      toggle: { label: '썰매', default: false },
+      hooks: {
+        status: function (ctx) { return ctx.toggleOn ? '켰다' : ''; }
+      }
+    },
+    {
+      id: 'raft',
+      no: 57,
+      name: '뗏목',
+      desc: '고른 자리에 뗏목이 뜬다. 그 위에서는 물 저항이 없어 크리스마스 판처럼 잘 나간다. 누구 돌이든 통한다.',
+      short: '고른 자리에 뗏목. 그 위에서는 물 저항이 없다.',
+      grade: 'gold',
+      axis: 'board',
+      map: 'sea',
+      mapSet: true,
+      target: 'spot',
+      spotKind: 'raft',
+      placeVerb: '띄울',
+      color: '#a1887f',
+      mark: '뗏',
+      value: { w: 8, h: 3.4 } // 뗏목 가로·세로(돌 반지름 배. 가로는 돌 지름 넷)
+    },
+    {
+      id: 'whirl',
+      no: 58,
+      name: '소용돌이',
+      desc: '고른 자리에 소용돌이가 돈다. 움직이는 돌이 들어오면 빨려 들어가 한 바퀴 돌고, 아무 방향으로 들어온 빠르기 그대로 튀어나온다. 누구 돌이든 빨린다.',
+      short: '고른 자리에 소용돌이. 들어온 돌이 아무 방향으로 튀어나온다.',
+      grade: 'gold',
+      axis: 'board',
+      map: 'sea',
+      mapSet: true,
+      target: 'spot',
+      spotKind: 'whirl',
+      placeVerb: '만들',
+      color: '#1e88e5',
+      mark: '소',
+      value: { r: 1.3 } // 소용돌이 반지름(돌 반지름 배)
+    },
+    {
+      id: 'skip',
+      no: 60,
+      name: '물수제비',
+      desc: '내가 친 돌은 물 위를 튀어 가서 물 저항을 안 받는다(크리스마스 판처럼 나간다). 맞은 돌은 물 저항을 받는다.',
+      short: '내가 친 돌은 물 저항 없이 튀어 간다.',
+      grade: 'gold',
+      axis: 'attack',
+      map: 'sea',
+      mapSet: true,
+      target: 'player',
+      color: '#0097a7',
+      board: { noDrag: true } // 내가 친 돌의 물 저항 배수 1(game.js waterDrag)
+    },
+    {
+      id: 'vine',
+      no: 61,
+      name: '덩굴',
+      desc: '고른 자리에 가로로 덩굴이 쳐진다. 닿은 돌은 튕기지 않고 감겨 그 자리에 선다. 세 번 걸면 끊어진다. 누구 돌이든 걸린다.',
+      short: '고른 자리에 덩굴. 닿은 돌이 감겨 선다. 세 번이면 끊어진다.',
+      grade: 'gold',
+      axis: 'board',
+      map: 'forest',
+      mapSet: true,
+      target: 'spot',
+      spotKind: 'vine',
+      placeVerb: '칠',
+      color: '#2e7d32',
+      mark: '덩',
+      value: { len: 0.35, thick: 0.3, hits: 3 } // 길이(판 폭의 몫), 반 두께(돌 반지름 배), 끊어질 때까지 거는 수
+    },
+    {
+      id: 'hive',
+      no: 62,
+      name: '벌집',
+      desc: '고른 자리에 벌집이 달린다. 안 움직이고 닿으면 튕긴다. 벌집을 건드린 돌의 주인은 자기 다음 차례에 타이밍 막대가 두 배 빨라지고 가운데 칸이 절반이 된다.',
+      short: '고른 자리에 벌집. 건드린 사람은 다음 차례 막대가 어렵다.',
+      grade: 'gold',
+      axis: 'board',
+      map: 'forest',
+      mapSet: true,
+      target: 'spot',
+      spotKind: 'hive',
+      placeVerb: '달',
+      color: '#f9a825',
+      mark: '벌',
+      value: { r: 0.9, zone: 0.5, period: 0.5, wobble: 2 } // 반지름(돌 반지름 배), 쏘인 차례의 가운데 칸 배수, 왔다 갔다 시간 배수, 흔들리는 화살표 폭 배수
     }
   ];
 

@@ -123,6 +123,9 @@
     s.orient = src.orient === 'portrait' ? 'portrait' : 'auto';
     // 새 증강(5판 뒷부분: 주사위·앙갚음·판돈·지원군·울타리)과 같은 축 덤: 넣기(기본) / 빼기
     s.newAugs = src.newAugs === 'off' ? 'off' : 'on';
+    // 6판 맵 요소: 넣기(기본) / 빼기. 맵: 크리스마스(기본) / 바다 / 숲. 빼기면 맵은 크리스마스뿐
+    s.mapEls = src.mapEls === 'off' ? 'off' : 'on';
+    s.map = MAPS.indexOf(src.map) >= 0 && s.mapEls === 'on' ? src.map : 'xmas';
     // 증강 묶음: 전부(기본, 열다섯) / 견본 다섯. 예전 설정의 trial 칸은 이제 쓰지 않는다
     s.pool = src.pool === 'sample' ? 'sample' : 'all';
     return s;
@@ -142,6 +145,7 @@
     m.owned[p].forEach(function (o) { var a = BY_ID[o.id]; if (a && a.aim && a.aim.wobble) mul *= a.aim.wobble; });
     if (synergy(m, p, 'attack')) mul *= SYN.attackWobble;
     if (newOn(m) && owns(m, p, 'bet') && m.toggles[p].bet === true) mul *= BY_ID.bet.value.wobble;
+    if (stungNow(m, p)) mul *= BY_ID.hive.value.wobble;
     var amp = (deg * Math.PI / 180) * Math.pow(Math.max(0, Math.min(1, k)), 1.5) * mul;
     return amp * Math.sin((2 * Math.PI * t) / WOBBLE_PERIOD);
   }
@@ -256,6 +260,316 @@
     checkSynergy(m);
   }
 
+  // ---------- 12/9 6판: 맵 셋(크리스마스, 바다, 숲) ----------
+  // 맵마다 기본을 하나 깎고(바다는 물 저항, 숲은 나무), 맵 증강은 깎인 것을 뚫거나 이용한다(임시 원리, plan.md "6판").
+  // 설정 "맵 요소: 빼기"면 맵은 크리스마스뿐이고 아래가 모두 꺼져 h 와 같은 규칙이다. 예전 판이 저장한 경기(칸 없음)도 "빼기"로 잇는다
+  var MAPS = ['xmas', 'sea', 'forest'];
+  function mapOn(m) { return !!m.settings && m.settings.mapEls === 'on'; }
+  function mapOf(m) { return mapOn(m) ? m.settings.map || 'xmas' : 'xmas'; }
+  // 그 증강이 이 경기의 묶음에 드나: 빼기면 6판 새 카드만 빠진다. 넣기면 맵이 붙은 카드는 그 맵에서만
+  function mapFits(m, a) {
+    if (!mapOn(m)) return !a.mapSet;
+    return !a.map || a.map === mapOf(m);
+  }
+  function augName(m, id) { var a = BY_ID[id]; return a ? (mapOn(m) && a.mapName ? a.mapName : a.name) : id; }
+  function augText(m, id, key) { var a = BY_ID[id]; if (!a) return ''; var k = 'map' + key.charAt(0).toUpperCase() + key.slice(1); return mapOn(m) && a[k] ? a[k] : a[key]; }
+  // 바다: 물이라 잘 안 나간다. 마찰과 속도에 비례한 줄어듦에 drag 를 곱하면 같은 힘에 가는 거리가 1/drag 배다.
+  // 꽉 친 돌이 혼자 가는 거리가 판 세로의 0.9 → 0.6(1/1.5). 맞은 돌도 같다(임시 값)
+  var SEA = { drag: 1.5 };
+  // 숲: 판마다 나무가 가운데 띠에 두 사람에게 대칭(판 가운데를 두고 맞은편)으로 선다. 자리는 판마다 씨앗 난수. 닿으면 보통 벽처럼 튕긴다
+  var TREE = { r: 1.0, count: { normal: 2, wide: 4, huge: 6 }, band: [0.3, 0.45], gap: 4.6 }; // r·gap: 돌 반지름 배(나무끼리 가운데 사이가 gap 넘게: 돌 하나가 지나간다)
+  // 판 중간에 솟는 튕기는 벽: 차례가 every 번 넘어갈 때마다 가운데 띠(band)의 빈 자리에 하나. 한 차례 전에 그 자리에 예고 표시
+  var WALL = { every: 4, max: { normal: 2, wide: 3, huge: 4 }, len: 6, thick: 0.3, hits: 3, band: [0.25, 0.75] }; // len: 돌 반지름 배(지름 세 배), thick: 반 두께(돌 반지름 배)
+  var WALL_ANGS = [0, Math.PI / 2, Math.PI / 4, (3 * Math.PI) / 4]; // 가로, 세로, 빗금 둘
+  var HIT_MIN = 40; // 이보다 세게(판 단위/초, 판 크기 배수) 맞아야 한 번 맞은 것으로 센다
+  function sizeName(m) { return (m.settings && m.settings.boardSize) || 'normal'; }
+
+  // 점 (px,py)와 선분 (ax,ay)-(bx,by) 사이의 가장 가까운 점
+  function closestOnSeg(px, py, ax, ay, bx, by) {
+    var vx = bx - ax, vy = by - ay;
+    var l2 = vx * vx + vy * vy;
+    var t = l2 > 0 ? ((px - ax) * vx + (py - ay) * vy) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return { x: ax + vx * t, y: ay + vy * t };
+  }
+  function segOf(x, y, ang, half) { var c = Math.cos(ang), s = Math.sin(ang); return { ax: x - c * half, ay: y - s * half, bx: x + c * half, by: y + s * half }; }
+  // 판에 놓인 것(원, 선분, 네모)의 겉면까지 거리. 안이면 0 이하
+  function itemDist(it, x, y) {
+    if (it.seg) {
+      var q = closestOnSeg(x, y, it.seg.ax, it.seg.ay, it.seg.bx, it.seg.by);
+      return Math.hypot(x - q.x, y - q.y) - it.thick;
+    }
+    if (it.hw) {
+      var dx = Math.max(Math.abs(x - it.x) - it.hw, 0), dy = Math.max(Math.abs(y - it.y) - it.hh, 0);
+      return Math.hypot(dx, dy);
+    }
+    return Math.hypot(x - it.x, y - it.y) - it.r;
+  }
+  // 판 밖으로 안 나가나(가장자리에서 pad 만큼 안)
+  function itemInside(it, pad) {
+    var bx0, bx1, by0, by1;
+    if (it.seg) {
+      bx0 = Math.min(it.seg.ax, it.seg.bx) - it.thick; bx1 = Math.max(it.seg.ax, it.seg.bx) + it.thick;
+      by0 = Math.min(it.seg.ay, it.seg.by) - it.thick; by1 = Math.max(it.seg.ay, it.seg.by) + it.thick;
+    } else if (it.hw) {
+      bx0 = it.x - it.hw; bx1 = it.x + it.hw; by0 = it.y - it.hh; by1 = it.y + it.hh;
+    } else {
+      bx0 = it.x - it.r; bx1 = it.x + it.r; by0 = it.y - it.r; by1 = it.y + it.r;
+    }
+    return bx0 >= pad && bx1 <= W - pad && by0 >= pad && by1 <= H - pad;
+  }
+  // 두 물건이 떨어져 있나(겉면 사이 gap 넘게). 선분과 네모는 가운데를 지나는 원으로 어림한다
+  function itemsApart(a, b, gap) {
+    return itemDist(a, b.x, b.y) >= b.r + gap && itemDist(b, a.x, a.y) >= a.r + gap;
+  }
+
+  // 판마다 나무를 세운다(숲). 맵 요소를 넣은 경기에서 판이 시작될 때 부른다
+  function layoutMap(m) {
+    if (!mapOn(m)) return;
+    m.walls = [];
+    m.wallPlan = null;
+    m.wallTurns = 0;
+    m.wallSeq = m.wallSeq || 0;
+    m.stung = [false, false];
+    m.trees = [];
+    if (mapOf(m) !== 'forest') return;
+    var R = m.settings.stoneRadius;
+    var tr = TREE.r * R;
+    var pairs = (TREE.count[sizeName(m)] || 4) / 2;
+    for (var i = 0; i < pairs; i++) {
+      for (var t = 0; t < 40; t++) {
+        var x = W * (0.12 + rand(m) * 0.76);
+        var y = H * (TREE.band[0] + rand(m) * (TREE.band[1] - TREE.band[0]));
+        var a = { x: x, y: y, r: tr }, b = { x: W - x, y: H - y, r: tr };
+        if (Math.hypot(a.x - b.x, a.y - b.y) < TREE.gap * R) continue;
+        if (!treeFree(m, a) || !treeFree(m, b)) continue;
+        m.trees.push(a, b);
+        break;
+      }
+    }
+  }
+  function treeFree(m, t) {
+    var R = m.settings.stoneRadius;
+    for (var i = 0; i < m.stones.length; i++) {
+      var st = m.stones[i];
+      if (st.alive && Math.hypot(st.x - t.x, st.y - t.y) < st.r + t.r + 8) return false;
+    }
+    for (var j = 0; j < m.trees.length; j++) if (Math.hypot(m.trees[j].x - t.x, m.trees[j].y - t.y) < TREE.gap * R) return false;
+    var items = spotItems(m) || [];
+    for (var k = 0; k < items.length; k++) if (!itemsApart(items[k], t, 6)) return false;
+    return true;
+  }
+
+  // 솟는 벽 자리가 비었나: 돌, 놓인 증강, 선물, 나무, 다른 벽과 안 겹친다
+  function wallFree(m, w) {
+    if (!itemInside(w, 4)) return false;
+    var i;
+    for (i = 0; i < m.stones.length; i++) {
+      var st = m.stones[i];
+      if (st.alive && itemDist(w, st.x, st.y) < st.r + 8) return false;
+    }
+    var items = spotItems(m) || [];
+    for (i = 0; i < items.length; i++) if (!itemsApart(items[i], w, 6)) return false;
+    var gr = giftRadius(m);
+    for (i = 0; i < (m.gifts || []).length; i++) if (itemDist(w, m.gifts[i].x, m.gifts[i].y) < gr + 6) return false;
+    for (i = 0; i < (m.trees || []).length; i++) if (itemDist(w, m.trees[i].x, m.trees[i].y) < m.trees[i].r + 2 * m.settings.stoneRadius) return false;
+    for (i = 0; i < (m.walls || []).length; i++) {
+      var o = m.walls[i];
+      // 선분끼리: 새 벽 위 다섯 점에서 다른 벽까지
+      for (var k = 0; k <= 4; k++) {
+        var px = w.seg.ax + (w.seg.bx - w.seg.ax) * k / 4, py = w.seg.ay + (w.seg.by - w.seg.ay) * k / 4;
+        if (itemDist(o, px, py) < w.thick + 2 * m.settings.stoneRadius) return false;
+      }
+    }
+    return true;
+  }
+  function makeWall(m, x, y, angIdx) {
+    var R = m.settings.stoneRadius;
+    var ang = WALL_ANGS[angIdx];
+    return { x: x, y: y, ang: angIdx, r: (WALL.len / 2) * R, thick: WALL.thick * R, seg: segOf(x, y, ang, (WALL.len / 2) * R), hits: 0 };
+  }
+  function wallSpot(m) {
+    for (var t = 0; t < 30; t++) {
+      var x = W * (0.15 + rand(m) * 0.7);
+      var y = H * (WALL.band[0] + rand(m) * (WALL.band[1] - WALL.band[0]));
+      var w = makeWall(m, x, y, Math.floor(rand(m) * 4));
+      if (wallFree(m, w)) return w;
+    }
+    return null;
+  }
+  // 차례가 넘어갈 때마다 부른다(경기에서만). every 번째 한 차례 전에 자리를 정해 예고하고, every 번째에 솟는다
+  function tickWalls(m) {
+    if (!mapOn(m) || m.mode !== 'match' || !m.walls) return;
+    m.wallTurns++;
+    var max = WALL.max[sizeName(m)] || 3;
+    if (m.walls.length >= max) { m.wallPlan = null; return; }
+    var phase = m.wallTurns % WALL.every;
+    if (phase === WALL.every - 1) {
+      var plan = wallSpot(m);
+      m.wallPlan = plan ? { x: plan.x, y: plan.y, ang: plan.ang } : null;
+    } else if (phase === 0) {
+      var w = m.wallPlan ? makeWall(m, m.wallPlan.x, m.wallPlan.y, m.wallPlan.ang) : null;
+      if (!w || !wallFree(m, w)) w = wallSpot(m); // 예고한 자리가 막혔으면 다른 빈 자리
+      m.wallPlan = null;
+      if (!w) return;
+      w.id = ++m.wallSeq;
+      m.walls.push(w);
+      emit(m, { type: 'wallUp', x: w.x, y: w.y, ang: w.ang, wallId: w.id });
+    }
+  }
+  // 벌집에 쏘인 사람: 다음 차례 막대가 어렵다
+  function stungNow(m, p) { return mapOn(m) && !!m.stung && !!m.stung[p]; }
+  // 바다의 물 저항 배수(돌 하나). 뗏목 위나 물수제비로 친 돌은 1
+  function waterDrag(m, s, rafts, skipId) {
+    if (s.id === skipId) return 1;
+    if (rafts) for (var i = 0; i < rafts.length; i++) if (itemDist(rafts[i], s.x, s.y) <= 0) return 1;
+    return SEA.drag;
+  }
+  // 고정된 원(나무, 벌집)에 튕긴다. 닿았으면 들어온 빠르기(법선 쪽), 안 닿았으면 -1
+  function bounceCircle(s, cx, cy, R, e) {
+    var qx = s.x - cx, qy = s.y - cy;
+    var qd = Math.sqrt(qx * qx + qy * qy);
+    var qmin = s.r + R;
+    if (qd >= qmin) return -1;
+    var nx = qd > 1e-9 ? qx / qd : 0, ny = qd > 1e-9 ? qy / qd : -1;
+    s.x = cx + nx * qmin;
+    s.y = cy + ny * qmin;
+    var vn = s.vx * nx + s.vy * ny;
+    if (vn >= 0) return 0;
+    s.vx -= (1 + e) * vn * nx;
+    s.vy -= (1 + e) * vn * ny;
+    return -vn;
+  }
+  // 선분(솟는 벽, 덩굴)에 닿았나. catchIt 이면 튕기지 않고 세운다
+  function bounceSeg(s, it, e, catchIt) {
+    var q = closestOnSeg(s.x, s.y, it.seg.ax, it.seg.ay, it.seg.bx, it.seg.by);
+    var qx = s.x - q.x, qy = s.y - q.y;
+    var qd = Math.sqrt(qx * qx + qy * qy);
+    var qmin = s.r + it.thick;
+    if (qd >= qmin) return -1;
+    var nx, ny;
+    if (qd > 1e-9) { nx = qx / qd; ny = qy / qd; }
+    else {
+      // 돌 가운데가 선 위에 있다: 선에 수직인 쪽 가운데 들어온 쪽으로 밀어낸다
+      var lx = it.seg.bx - it.seg.ax, ly = it.seg.by - it.seg.ay, ll = Math.sqrt(lx * lx + ly * ly) || 1;
+      nx = -ly / ll; ny = lx / ll;
+      if (s.vx * nx + s.vy * ny > 0) { nx = -nx; ny = -ny; }
+    }
+    var vn = s.vx * nx + s.vy * ny;
+    s.x = q.x + nx * qmin;
+    s.y = q.y + ny * qmin;
+    if (vn >= 0) return 0;
+    if (catchIt) { s.vx = 0; s.vy = 0; }
+    else {
+      s.vx -= (1 + e) * vn * nx;
+      s.vy -= (1 + e) * vn * ny;
+    }
+    return -vn;
+  }
+  function portalKey(it) { return it.kind + ':' + Math.round(it.x) + ',' + Math.round(it.y); }
+  // 맵 요소의 물리(돌끼리 부딪힌 뒤, 맵 요소를 넣은 경기에서만): 나무, 벌집, 솟는 벽, 덩굴, 굴뚝, 소용돌이
+  function mapPhysics(m) {
+    var stones = m.stones;
+    var shot = m.shot;
+    var e = m.settings.bounce;
+    var i, j, s, hitV;
+    var sledEnd = function (st) { if (shot && shot.sled && st.id === shot.stoneId) shot.sled = false; };
+    var trees = m.trees || [];
+    if (!m.stung) m.stung = [false, false];
+    var hives = spotItems(m, 'hive');
+    var vines = spotItems(m, 'vine');
+    var walls = m.walls || [];
+    for (i = 0; i < stones.length; i++) {
+      s = stones[i];
+      if (!s.alive) continue;
+      for (j = 0; j < trees.length; j++) {
+        hitV = bounceCircle(s, trees[j].x, trees[j].y, trees[j].r, e);
+        if (hitV >= 0) sledEnd(s);
+        if (hitV > HIT_MIN * K) emit(m, { type: 'tree', x: trees[j].x, y: trees[j].y, power: Math.min(1, hitV / (C.V_MAX * K)) });
+      }
+      if (hives) {
+        for (j = 0; j < hives.length; j++) {
+          hitV = bounceCircle(s, hives[j].x, hives[j].y, hives[j].r, e);
+          if (hitV >= 0) sledEnd(s);
+          if (hitV > 0 && !m.stung[s.owner]) {
+            m.stung[s.owner] = true;
+            emit(m, { type: 'sting', player: s.owner, x: hives[j].x, y: hives[j].y, stoneId: s.id });
+          }
+        }
+      }
+      for (j = walls.length - 1; j >= 0; j--) {
+        var w = walls[j];
+        hitV = bounceSeg(s, w, 1, false); // 들어온 빠르기 그대로 튕겨 나온다
+        if (hitV >= 0) sledEnd(s);
+        if (hitV > HIT_MIN * K) {
+          w.hits++;
+          var broken = w.hits >= WALL.hits;
+          emit(m, { type: 'wallHit', x: s.x, y: s.y, wallId: w.id, hits: w.hits, broken: broken, wx: w.x, wy: w.y, ang: w.ang });
+          if (broken) walls.splice(j, 1);
+        }
+      }
+      if (vines) {
+        for (j = 0; j < vines.length; j++) {
+          var vn = vines[j];
+          if (vn.entry.used) continue;
+          hitV = bounceSeg(s, vn, 0, true); // 감겨 선다
+          if (hitV >= 0) sledEnd(s);
+          if (hitV > HIT_MIN * K) {
+            vn.entry.hits = (vn.entry.hits || 0) + 1;
+            var cut = vn.entry.hits >= BY_ID.vine.value.hits;
+            if (cut) vn.entry.used = true;
+            emit(m, { type: 'vine', x: s.x, y: s.y, hits: vn.entry.hits, broken: cut, player: vn.owner });
+          }
+        }
+      }
+    }
+    // 굴뚝과 소용돌이: 움직이는 돌의 가운데가 들어가면 옮긴다. 나온 돌은 그 자리를 벗어날 때까지 다시 안 들어간다
+    var chims = spotItems(m, 'chimney');
+    var whirls = spotItems(m, 'whirl');
+    if (!chims && !whirls) return;
+    var portals = (chims || []).concat(whirls || []);
+    for (i = 0; i < stones.length; i++) {
+      s = stones[i];
+      if (!s.alive) continue;
+      if (s.portal) {
+        var lock = null;
+        for (j = 0; j < portals.length; j++) if (portalKey(portals[j]) === s.portal) { lock = portals[j]; break; }
+        if (!lock || Math.hypot(s.x - lock.x, s.y - lock.y) > lock.r + s.r) delete s.portal;
+      }
+      var sp = Math.sqrt(s.vx * s.vx + s.vy * s.vy);
+      if (sp <= C.STOP_SPEED) continue;
+      for (j = 0; j < portals.length; j++) {
+        var pt = portals[j];
+        if (s.portal === portalKey(pt)) continue;
+        if (Math.hypot(s.x - pt.x, s.y - pt.y) >= pt.r) continue;
+        var out = pt.kind === 'chimney' ? partnerOf(chims, pt) : pt;
+        if (!out || blockedAt(m, s, out.x, out.y)) continue; // 나오는 자리를 돌이 막고 있으면 안 받는다(그냥 지나간다)
+        var fromX = s.x, fromY = s.y;
+        s.x = out.x;
+        s.y = out.y;
+        if (pt.kind === 'whirl') {
+          var ang = rand(m) * Math.PI * 2;
+          s.vx = Math.cos(ang) * sp;
+          s.vy = Math.sin(ang) * sp;
+        }
+        s.portal = portalKey(out);
+        emit(m, { type: pt.kind === 'chimney' ? 'chimney' : 'whirl', x: fromX, y: fromY, tx: out.x, ty: out.y, stoneId: s.id, owner: s.owner });
+        break;
+      }
+    }
+  }
+  function partnerOf(chims, it) {
+    for (var i = 0; i < chims.length; i++) if (chims[i].entry === it.entry && chims[i].pair !== it.pair) return chims[i];
+    return null;
+  }
+  function blockedAt(m, s, x, y) {
+    for (var i = 0; i < m.stones.length; i++) {
+      var o = m.stones[i];
+      if (o !== s && o.alive && Math.hypot(o.x - x, o.y - y) < o.r + s.r) return true;
+    }
+    return false;
+  }
+
   function thinOn(m) { return m.mode === 'match' && m.settings.longRound === 'thin'; } // 예전 판이 저장한 경기(칸 없음)는 살얼음 없이
   // 판 크기마다 시작 샷 수와 한 판 한도(5판: 돌이 늘고 판이 길어져 다시 맞췄다. Liz 임시 값)
   // 아무렇게나 치는 200경기에서 살얼음이 걸린 판: 보통 4.5%, 넓게 4.4%, 아주 넓게 4.2%. 만근추끼리 60판 가장 긴 판 71·78·81샷
@@ -287,15 +601,19 @@
     if (synergy(m, p, 'attack')) mul *= SYN.attackZone;
     var betOn = newOn(m) && owns(m, p, 'bet') && m.toggles[p].bet === true;
     if (betOn) mul *= BY_ID.bet.value.zone;
+    var stung = stungNow(m, p); // 벌집에 쏘였다: 가운데 칸 절반, 두 배 빠르게
+    if (stung) mul *= BY_ID.hive.value.zone;
     var kk = Math.max(0, Math.min(1, k));
-    return {
+    var spec = {
       zone: Math.min(0.9, BAR.zone[lvl] * mul),
       maxDeg: BAR.maxDeg[lvl],
       minDeg: BAR.minDeg,
-      period: (BAR.periodSoft + (BAR.periodHard - BAR.periodSoft) * kk) * (betOn ? BY_ID.bet.value.period : 1),
+      period: (BAR.periodSoft + (BAR.periodHard - BAR.periodSoft) * kk) * (betOn ? BY_ID.bet.value.period : 1) * (stung ? BY_ID.hive.value.period : 1),
       bet: betOn,
       miss: m.settings.miss === 'scale' ? 'scale' : 'chance'
     };
+    if (stung) spec.stung = true;
+    return spec;
   }
   // 누른 지 t 초 뒤 표시의 자리(0 왼쪽 끝 ~ 1 오른쪽 끝). from 0 이면 왼쪽 끝에서, 1 이면 오른쪽 끝에서 출발한다
   function barPos(t, period, from) {
@@ -499,6 +817,7 @@
     m.acc = 0;
     m.lastRound = null;
     layoutStones(m);
+    layoutMap(m); // 숲의 나무, 솟는 벽(맵 요소를 넣은 경기만)
     layoutGifts(m);
     var pickers = [];
     if (withPick === true) pickers = [m.starter, 1 - m.starter];
@@ -520,7 +839,7 @@
     var all = poolKindOf(m) === 'all';
     var stoneOk = null;
     return AUGMENTS.filter(function (a) {
-      if (have[a.id] || a.excluded || ((a.trial || a.newSet) && !all) || (a.newSet && !newOn(m))) return false;
+      if (have[a.id] || a.excluded || ((a.trial || a.newSet || a.mapSet) && !all) || (a.newSet && !newOn(m)) || !mapFits(m, a)) return false;
       if (a.target === 'stone') {
         if (stoneOk === null) stoneOk = stoneSlotsNow(m, p).length > 0;
         return stoneOk;
@@ -655,6 +974,10 @@
     for (var j = 0; j < items.length; j++) if (Math.hypot(items[j].x - x, items[j].y - y) < items[j].r + gr + 4) return false;
     var gifts = m.gifts || [];
     for (var k = 0; k < gifts.length; k++) if (Math.hypot(gifts[k].x - x, gifts[k].y - y) < 2 * gr + 10) return false;
+    if (mapOn(m)) {
+      var tw = (m.trees || []).concat(m.walls || []);
+      for (var t = 0; t < tw.length; t++) if (itemDist(tw[t], x, y) < gr + 6) return false; // 숲의 나무와 솟는 벽 위에는 안 생긴다
+    }
     return true;
   }
   // 판 시작: 가운데 가로줄에 셋(두 사람에게서 같은 거리). 판에 놓인 것과 겹치면 그 상자는 옆으로 비킨다
@@ -771,10 +1094,51 @@
         var k = (a && a.spotKind) || 'hole';
         if (kind && k !== kind) return;
         if (!out) out = [];
+        if (a && a.mapSet) { Array.prototype.push.apply(out, shapeItems(m, a, o.spot.x, o.spot.y, p, o)); return; }
         out.push({ x: o.spot.x, y: o.spot.y, r: holeRadius(m, a), owner: p, kind: k, entry: o });
       });
     }
     return out;
+  }
+
+  // 6판 맵 증강이 판에 놓는 것의 모양. 덩굴은 가로 선분, 뗏목은 네모, 굴뚝은 판 가운데를 두고 맞은편에 한 쌍
+  function shapeItems(m, a, x, y, p, o) {
+    var R = m.settings.stoneRadius;
+    var k = a.spotKind;
+    var it = { x: x, y: y, r: holeRadius(m, a), owner: p, kind: k, entry: o };
+    if (k === 'vine') {
+      var half = (a.value.len * W) / 2;
+      it.r = half;
+      it.thick = a.value.thick * R;
+      it.seg = { ax: x - half, ay: y, bx: x + half, by: y };
+    } else if (k === 'raft') {
+      it.hw = (a.value.w * R) / 2;
+      it.hh = (a.value.h * R) / 2;
+      it.r = Math.hypot(it.hw, it.hh);
+    } else if (k === 'chimney') {
+      it.pair = 0;
+      return [it, { x: W - x, y: H - y, r: it.r, owner: p, kind: k, entry: o, pair: 1 }];
+    }
+    return [it];
+  }
+  // 6판 맵 증강을 놓아도 되는 자리인가
+  function mapSpotOk(m, a, x, y) {
+    var R = m.settings.stoneRadius;
+    var its = shapeItems(m, a, x, y, null, null);
+    if (its.length === 2 && Math.hypot(its[0].x - its[1].x, its[0].y - its[1].y) < 2 * its[0].r + 2 * R) return false; // 굴뚝 둘이 붙지 않게
+    var items = spotItems(m) || [];
+    var tw = (m.trees || []).concat(m.walls || []);
+    for (var n = 0; n < its.length; n++) {
+      var it = its[n];
+      if (!itemInside(it, 0)) return false;
+      for (var i = 0; i < m.stones.length; i++) {
+        var st = m.stones[i];
+        if (st.alive && itemDist(it, st.x, st.y) < st.r + 4) return false;
+      }
+      for (var j = 0; j < items.length; j++) if (!itemsApart(items[j], it, 4)) return false;
+      for (var k = 0; k < tw.length; k++) if (!itemsApart(tw[k], it, 4)) return false;
+    }
+    return true;
   }
 
   // 구멍을 뚫어도 되는 자리인가: 판 안, 지금 놓인 돌과 다른 구멍에서 떨어져 있어야 한다
@@ -782,6 +1146,12 @@
     var a = BY_ID[id || 'hole'];
     var hr = holeRadius(m, a);
     if (!isFinite(x) || !isFinite(y)) return false;
+    if (a && a.mapSet) return mapOn(m) && mapSpotOk(m, a, x, y);
+    if (mapOn(m)) {
+      // 숲의 나무와 솟는 벽 위에는 못 놓는다
+      var tw = (m.trees || []).concat(m.walls || []);
+      for (var t = 0; t < tw.length; t++) if (itemDist(tw[t], x, y) < hr + 4) return false;
+    }
     if (x < hr || x > W - hr || y < hr || y > H - hr) return false;
     if (a && a.spotKind === 'reinforce') {
       var who = m.pick ? m.pick.player : m.mode === 'sandbox' ? 0 : m.turn;
@@ -872,6 +1242,12 @@
           if (pm !== 1) m.shot.mul = pm;
           if (owns(m, p, 'bet') && m.toggles[p].bet === true && m.mode === 'match') m.shot.bet = true;
           if (m.revenge && m.revenge[p]) m.revenge[p] = 0; // 앙갚음은 한 번 치면 사라진다
+        }
+        if (mapOn(m)) {
+          // 썰매: 켜고 친 이번 한 방만(치면 꺼진다). 물수제비: 바다에서 내가 친 돌. 벌집에 쏘인 차례는 이 한 방으로 끝난다
+          if (owns(m, p, 'sled') && m.toggles[p].sled === true) { m.shot.sled = true; m.toggles[p].sled = false; }
+          if (owns(m, p, 'skip') && mapOf(m) === 'sea') m.shot.skip = true;
+          if (m.stung && m.stung[p]) { m.shot.stung = true; m.stung[p] = false; }
         }
         m.shotCount++;
         m.acc = 0;
@@ -1165,6 +1541,11 @@
     var trialHit = anyHook(m, 'bounce') || anyHook(m, 'collide') || stones.some(function (st) { return st.bounceAdd !== undefined; });
     var swamps = spotItems(m, 'swamp'); // 늪
     var wind = windOf(m); // 뒷바람
+    var maps = mapOn(m);
+    var sea = maps && mapOf(m) === 'sea'; // 바다: 물 저항
+    var rafts = sea ? spotItems(m, 'raft') : null;
+    var skipId = sea && m.shot && m.shot.skip ? m.shot.stoneId : -1;
+    var sledId = maps && m.shot && m.shot.sled ? m.shot.stoneId : -1;
 
     for (i = 0; i < stones.length; i++) {
       s = stones[i];
@@ -1179,7 +1560,14 @@
             if (sx * sx + sy * sy < swamps[si].r * swamps[si].r) { dec = decel * BY_ID.swamp.value.friction; break; } // 늪이 얼음판보다 먼저
           }
         }
-        var ns = sp - dec * DT - damp * sp * DT;
+        var dmp = damp;
+        if (sea) {
+          var wd = waterDrag(m, s, rafts, skipId); // 살얼음(썰물)과 겹치면 곱한다: 물 저항 × 썰물
+          dec *= wd;
+          dmp *= wd;
+        }
+        if (s.id === sledId) { dec = 0; dmp = 0; } // 썰매: 닿을 때까지 안 느려진다
+        var ns = sp - dec * DT - dmp * sp * DT;
         if (ns <= 0) { s.vx = 0; s.vy = 0; }
         else {
           s.vx *= ns / sp;
@@ -1215,6 +1603,7 @@
         var vrel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
         var shot = m.shot;
         var first = !!(shot && !shot.contacted && (a.id === shot.stoneId || b.id === shot.stoneId));
+        if (shot && shot.sled && (a.id === shot.stoneId || b.id === shot.stoneId)) shot.sled = false;
         var eHit = e;
         var pre = null;
         if (trialHit && vrel < 0) {
@@ -1256,6 +1645,7 @@
           s.x = pl.x + qnx * qmin;
           s.y = pl.y + qny * qmin;
           var vn = s.vx * qnx + s.vy * qny;
+          if (m.shot && m.shot.sled && s.id === m.shot.stoneId) m.shot.sled = false;
           if (vn < 0) {
             var kick = 1 + BY_ID.pillar.value.bounce;
             s.vx -= kick * vn * qnx;
@@ -1266,6 +1656,8 @@
         }
       }
     }
+
+    if (maps) mapPhysics(m); // 나무, 벌집, 솟는 벽, 덩굴, 굴뚝, 소용돌이
 
     // 지뢰: 누구 돌이든 닿으면 터져 둘레를 밀어내고 사라진다
     var mines = spotItems(m, 'mine');
@@ -1314,6 +1706,7 @@
         // 울타리: 닿은 돌은 빠지지 않고 튕겨 나온다. 세게(40 넘게) 맞을 때마다 한 번 깎이고 두 번이면 부서진다
         var fp = s.vy > 0 ? 0 : 1;
         var speedIn = Math.abs(s.vy);
+        if (m.shot && m.shot.sled && s.id === m.shot.stoneId) m.shot.sled = false;
         s.y = fp === 0 ? H - s.r : s.r;
         s.vy = -s.vy * BY_ID.fence.value.bounce;
         if (speedIn > 40) {
@@ -1508,6 +1901,7 @@
       m.turn = 1 - m.turn;
       m.turnMem[m.turn] = {};
       tickGifts(m);
+      tickWalls(m); // 솟는 벽(맵 요소를 넣은 경기만)
     }
     m.phase = 'aim';
     if (!extra && openPick(m, midPickers(m), true)) return;
@@ -1520,7 +1914,7 @@
   function createSandbox(settings, seed) {
     var m = baseMatch(settings, seed, 'sandbox');
     m.sandboxOn = {};
-    AUGMENTS.forEach(function (a) { if (!a.excluded && (!a.newSet || newOn(m))) m.sandboxOn[a.id] = false; });
+    AUGMENTS.forEach(function (a) { if (!a.excluded && (!a.newSet || newOn(m)) && mapFits(m, a)) m.sandboxOn[a.id] = false; });
     sandboxReset(m);
     return m;
   }
@@ -1534,7 +1928,7 @@
   }
 
   function sandboxSet(m, id, on) {
-    if (m.mode !== 'sandbox' || !BY_ID[id] || BY_ID[id].excluded || (BY_ID[id].newSet && !newOn(m))) return false;
+    if (m.mode !== 'sandbox' || !BY_ID[id] || BY_ID[id].excluded || (BY_ID[id].newSet && !newOn(m)) || !mapFits(m, BY_ID[id])) return false;
     if (m.phase === 'moving') return false;
     m.sandboxOn[id] = !!on;
     m.owned[0] = [];
@@ -1543,7 +1937,7 @@
     var used = {};
     quietSyn = true;
     AUGMENTS.forEach(function (a) {
-      if (!m.sandboxOn[a.id] || a.excluded || (a.newSet && !newOn(m))) return;
+      if (!m.sandboxOn[a.id] || a.excluded || (a.newSet && !newOn(m)) || !mapFits(m, a)) return;
       var slot;
       var spot;
       if (a.target === 'stone') {
@@ -1589,6 +1983,7 @@
     m.pick = null;
     m.phase = 'aim';
     layoutStones(m);
+    layoutMap(m);
     emit(m, { type: 'turn', player: 0, roundStart: true });
   }
 
@@ -1641,7 +2036,7 @@
       if (a.hooks && a.hooks.status) status = a.hooks.status(hookCtx(m, p, a.id, true)) || '';
       return {
         id: a.id,
-        name: a.name,
+        name: augName(m, a.id),
         color: a.color,
         mark: a.mark || null,
         stone: o.stone,
@@ -1653,7 +2048,7 @@
 
   var API = {
     // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
-    BUILD: '2026-12-08h',
+    BUILD: '2026-12-09a',
     W: W,
     H: H,
     DT: DT,
@@ -1683,6 +2078,18 @@
     wobbleAngle: wobbleAngle,
     GIFT: GIFT,
     SYN: SYN,
+    MAPS: MAPS,
+    mapOn: mapOn,
+    mapOf: mapOf,
+    mapFits: mapFits,
+    augName: augName,
+    augText: augText,
+    SEA: SEA,
+    TREE: TREE,
+    WALL: WALL,
+    WALL_ANGS: WALL_ANGS,
+    stungNow: stungNow,
+    itemDist: itemDist,
     newOn: newOn,
     axisCounts: axisCounts,
     synergy: synergy,
@@ -1693,6 +2100,7 @@
     THIN: THIN,
     thinLevelFor: thinLevelFor,
     thinLimitOf: thinLimitOf,
+    thinOf: thinOf,
     THIN_BY: THIN_BY,
     SIZES: SIZES,
     dims: function (m) { var z = sizeOf(m); return { w: z.w, h: z.h }; },
