@@ -263,6 +263,11 @@
           break;
         case 'augment':
           toast(NAMES[e.player] + ' · ' + e.text, A.BY_ID[e.id] ? A.BY_ID[e.id].color : null);
+          // 걸린 돌 위에 증강 이름이 잠깐 뜬다
+          if (A.BY_ID[e.id] && isFinite(e.x) && isFinite(e.y)) effect('name', { x: e.x, y: e.y, text: A.BY_ID[e.id].name, color: A.BY_ID[e.id].color, dur: 1000 });
+          break;
+        case 'pickStart':
+          if (e.mid) later.push(['판 중간 고르기', '#ffcc33']);
           break;
         case 'picked':
           later.push([josa(NAMES[e.player], '이', '가') + ' ' + josa(A.BY_ID[e.id].name, '을', '를') + ' 골랐다', A.BY_ID[e.id].color]);
@@ -542,6 +547,11 @@
         g.fill();
         g.restore();
         ring(f.x, f.y, f.r * Math.min(1, t * 1.6), 'rgba(224,66,47,' + (1 - t) + ')', 5 * u);
+      } else if (f.kind === 'name') {
+        g.save();
+        g.globalAlpha = t < 0.7 ? 1 : (1 - t) / 0.3;
+        label(f.text, f.x, f.y + (ui.flip ? 1 : -1) * (30 + 18 * t) * u, f.color);
+        g.restore();
       } else if (f.kind === 'saved') {
         ring(f.x, f.y, 22 + 18 * t, 'rgba(46,158,91,' + (1 - t) + ')', 5 * u);
       }
@@ -595,8 +605,7 @@
 
   function chipHtml(a, p, interactive) {
     var where = a.stone !== null && a.stone !== undefined ? ' ' + (a.stone + 1) + '번 돌' : '';
-    var tag = A.BY_ID[a.id] && A.BY_ID[a.id].trial ? '<span class="trial-tag">시험</span>' : '';
-    var html = '<span class="chip" style="--c:' + a.color + '"><b>' + esc(a.name) + '</b>' + tag + esc(where) + (a.status ? ' <span class="st">' + esc(a.status) + '</span>' : '') + '</span>';
+    var html = '<span class="chip" style="--c:' + a.color + '"><b>' + esc(a.name) + '</b>' + esc(where) + (a.status ? ' <span class="st">' + esc(a.status) + '</span>' : '') + '</span>';
     if (a.toggle && interactive) {
       html += '<button class="chip-btn' + (a.toggle.on ? ' on' : '') + '" style="--c:' + a.color + '" data-toggle="' + a.id + '" data-player="' + p + '">' + esc(a.toggle.label) + (a.toggle.on ? ' 켜짐' : ' 꺼짐') + '</button>';
     } else if (a.toggle && online()) {
@@ -646,7 +655,7 @@
     if (ui.screen === 'sandbox') {
       topEl.className = 'bar top';
       topEl.innerHTML = '<div class="row"><span class="who"><span class="dot p1"></span>백 돌은 과녁</span></div>' +
-        '<div class="row"><span class="empty-note">흑 돌을 당겨 쳐 본다. 차례와 승패가 없다. 아래 줄을 옆으로 밀면 시험 증강도 있다.</span></div>';
+        '<div class="row"><span class="empty-note">흑 돌을 당겨 쳐 본다. 차례와 승패가 없다. 아래 줄을 옆으로 밀면 증강이 더 있다.</span></div>';
       var row = A.AUGMENTS.map(function (a) {
         var on = m.sandboxOn[a.id];
         var st = '';
@@ -655,7 +664,7 @@
           if (info && info.status) st = ' · ' + info.status;
           if (info && info.stone !== null) st = ' · ' + (info.stone + 1) + '번 돌';
         }
-        return '<button class="chip-btn' + (on ? ' on' : '') + '" style="--c:' + a.color + '" data-sandbox="' + a.id + '">' + esc(a.name) + (a.trial ? '<span class="trial-tag">시험</span>' : '') + esc(st) + '</button>';
+        return '<button class="chip-btn' + (on ? ' on' : '') + '" style="--c:' + a.color + '" data-sandbox="' + a.id + '">' + esc(a.name) + esc(st) + '</button>';
       }).join('');
       var oldRow = bottomEl.querySelector('.row.scroll');
       var keepScroll = oldRow ? oldRow.scrollLeft : 0; // 다시 그려도 밀어 둔 자리를 지킨다
@@ -676,7 +685,9 @@
       el.innerHTML =
         '<div class="row"><span class="who"><span class="dot p' + p + '"></span>' + NAMES[p] + (me === p ? ' <span class="me-tag">나</span>' : '') + '</span>' + pipsHtml(m.wins[p]) +
         '<span class="count">남은 돌 ' + A.aliveCount(m, p) + '</span><span class="turn-pill">' + esc(pill) + '</span></div>' +
-        '<div class="row">' + (chips || '<span class="empty-note">증강 없음</span>') + '</div>';
+        '<div class="row scroll">' + (chips || '<span class="empty-note">증강 없음</span>') + '</div>';
+      var row = el.querySelector('.row.scroll');
+      if (row) row.scrollLeft = row.scrollWidth; // 가장 최근에 고른 것이 보이게
     }
   }
 
@@ -686,6 +697,31 @@
     return list.map(function (a) { return a.name + (a.stone !== null ? '(' + (a.stone + 1) + '번 돌)' : ''); }).join(', ');
   }
 
+  var REDUCED = false;
+  try { REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { REDUCED = false; }
+  var GRADE_CLASS = { silver: 'g-silver', gold: 'g-gold', prism: 'g-prism' };
+
+  function whereText(a) {
+    return a.target === 'stone' ? '돌 하나에 붙는다' : a.target === 'spot' ? '판의 한 자리에 뚫는다' : '나에게 붙는다';
+  }
+  function cardFront(id) {
+    var a = A.BY_ID[id];
+    return '<div class="face front" style="--c:' + a.color + '"><span class="pmark">' + esc(a.mark || a.name.charAt(0)) + '</span>' +
+      '<div class="pname">' + esc(a.name) + '</div><div class="pshort">' + esc(a.short || a.desc) + '</div><div class="pwhere">' + esc(whereText(a)) + '</div></div>';
+  }
+  function setCard(btn, id) {
+    var a = A.BY_ID[id];
+    btn.dataset.pick = id;
+    btn.className = 'pcard ' + (GRADE_CLASS[a.grade] || 'g-silver') + (btn.classList.contains('back') ? ' back' : '') + (btn.classList.contains('busy') ? ' busy' : '');
+    btn.querySelector('.pcard-inner').innerHTML = cardFront(id) + '<div class="face back"></div>';
+  }
+  function busy(btn, ms) {
+    btn.classList.add('busy');
+    clearTimeout(btn._busyT);
+    btn._busyT = setTimeout(function () { btn.classList.remove('busy', 'enter'); }, ms);
+  }
+
+  // 고르는 화면. 고르기 한 번(같은 사람의 같은 고르기) 동안은 카드 자리를 그대로 두고, 바뀐 카드만 뒤집는다
   function renderPick() {
     var m = ui.m;
     var inGame = (ui.screen === 'match' || online()) && m && m.phase === 'pick';
@@ -696,27 +732,59 @@
     var placing = mine && ui.placing;
     panel.classList.toggle('show', !!placing);
     if (placing) {
-      var a = A.BY_ID[ui.placing];
-      panel.style.setProperty('--c', a.color);
-      $('place-msg').textContent = a.target === 'spot' ? josa(a.name, '을', '를') + ' 뚫을 자리를 판에서 누르세요' : josa(a.name, '을', '를') + ' 붙일 ' + NAMES[m.pick.player] + ' 돌을 판에서 누르세요';
+      var pa = A.BY_ID[ui.placing];
+      panel.style.setProperty('--c', pa.color);
+      $('place-msg').textContent = pa.target === 'spot' ? josa(pa.name, '을', '를') + ' 뚫을 자리를 판에서 누르세요' : josa(pa.name, '을', '를') + ' 붙일 ' + NAMES[m.pick.player] + ' 돌을 판에서 누르세요';
     }
     if (!show) return;
     var p = m.pick.player;
-    var cards = m.pick.offer.map(function (id) {
-      var a = A.BY_ID[id];
-      var where = a.target === 'stone' ? '돌 하나에 붙는다. 고른 뒤 판에서 돌을 누른다' : a.target === 'spot' ? '판의 한 자리에 뚫는다. 고른 뒤 판에서 자리를 누른다' : '나에게 붙는다';
-      var tag = a.trial ? '<span class="trial-tag">시험</span>' : '';
-      return '<button class="card" style="--c:' + a.color + '" data-pick="' + id + '"' + (a.trial ? ' data-trial-card="1"' : '') + '><span class="swatch">' + esc(a.mark || a.name.charAt(0)) + '</span><span><div class="name">' + esc(a.name) + tag + '</div><div class="desc">' + esc(a.desc) + '</div><div class="where">' + esc(where) + '</div></span></button>';
-    }).join('');
-    var rerollLabel = '다시 뽑기 (이번에 1번)';
-    if (m.pick.rerolled) rerollLabel = '다시 뽑기 (썼다)';
-    else if (!A.canReroll(m)) rerollLabel = '다시 뽑기 (남은 증강이 3개뿐)';
+    var key = [m.gen, m.round, p, m.owned[p].length, m.pick.mid ? 1 : 0, m.pick.offer.length].join(':');
     var who = online() ? '내가 고를 차례(' + NAMES[p] + ')' : josa(NAMES[p], '이', '가') + ' 고를 차례';
-    $('pick-inner').innerHTML =
-      '<h2><span class="dot p' + p + '" style="vertical-align:-2px"></span> ' + m.round + '판 · ' + who + '</h2>' +
-      '<p class="sub">3개 중 하나. 고른 증강은 경기 끝까지 쌓인다.</p>' + cards +
-      '<div class="btns"><button data-act="reroll"' + (A.canReroll(m) ? '' : ' disabled') + '>' + rerollLabel + '</button></div>' +
-      '<div class="owned-list">흑: ' + esc(ownedText(m, 0)) + '<br>백: ' + esc(ownedText(m, 1)) + '</div>';
+    var sub = m.pick.mid ? '판 중간 고르기. 하나를 더 쌓는다.' : '고른 증강은 경기 끝까지 쌓인다.';
+    var view = ui.pickView;
+    if (!view || view.key !== key || !$('pcards')) {
+      // 새 고르기: 세 장이 뒷면에서 차례로 뒤집혀 나온다
+      $('pick-inner').innerHTML =
+        '<h2><span class="dot p' + p + '" style="vertical-align:-2px"></span> ' + m.round + '판 · ' + who + '</h2>' +
+        '<p class="sub" id="pick-sub"></p>' +
+        '<div class="pcards" id="pcards">' + m.pick.offer.map(function (id, i) {
+          return '<div class="pslot"><button class="pcard" data-slot="' + i + '"><div class="pcard-inner"></div></button>' +
+            '<button class="preroll" data-reroll="' + i + '">다시 뽑기</button></div>';
+        }).join('') + '</div>' +
+        '<p class="pick-hint">카드를 누르면 고른다. 아래 단추는 그 카드만 다시 뽑는다(카드마다 한 번).</p>' +
+        '<div class="owned-list" id="pick-owned"></div>';
+      view = ui.pickView = { key: key, ids: m.pick.offer.slice() };
+      document.querySelectorAll('#pcards .pcard').forEach(function (btn, i) {
+        setCard(btn, view.ids[i]);
+        if (REDUCED) return;
+        btn.classList.add('back', 'enter');
+        busy(btn, 160 + i * 140 + 420);
+        setTimeout(function () { btn.classList.remove('back'); }, 160 + i * 140);
+      });
+    } else {
+      // 다시 뽑은 카드만 뒷면으로 돌았다가 새 앞면으로
+      m.pick.offer.forEach(function (id, i) {
+        if (view.ids[i] === id) return;
+        view.ids[i] = id;
+        var btn = document.querySelector('#pcards .pcard[data-slot="' + i + '"]');
+        if (!btn) return;
+        if (REDUCED) { setCard(btn, id); return; }
+        busy(btn, 440);
+        btn.classList.remove('enter');
+        btn.classList.add('back');
+        setTimeout(function () {
+          setCard(btn, id);
+          btn.classList.remove('back');
+        }, 210);
+      });
+    }
+    $('pick-sub').textContent = sub;
+    document.querySelectorAll('#pcards .preroll').forEach(function (b, i) {
+      var ok = A.canReroll(m, i);
+      b.disabled = !ok;
+      b.textContent = Array.isArray(m.pick.rerolled) && m.pick.rerolled[i] ? '다시 뽑음' : '다시 뽑기';
+    });
+    $('pick-owned').innerHTML = '흑: ' + esc(ownedText(m, 0)) + '<br>백: ' + esc(ownedText(m, 1));
   }
 
   function renderResult() {
@@ -809,8 +877,10 @@
     }
     $('title').textContent = title;
     var s = settings;
-    $('title-settings').textContent = '지금 설정: 돌 ' + s.stoneCount + '개 · ' + (s.pickMode === 'both' ? '둘 다 고른다' : '진 사람만 고른다') + ' · 힘 ' + s.power.toFixed(2) + ' · 미끄러짐 ' + s.slide.toFixed(2) + ' · 튕김 ' + s.bounce.toFixed(2) + (s.trial ? ' · 시험 증강 섞음' : '');
+    $('title-settings').textContent = '지금 설정: 돌 ' + s.stoneCount + '개 · ' + (s.pickMode === 'both' ? '둘 다 고른다' : '진 사람만 고른다') + ' · 힘 ' + s.power.toFixed(2) + ' · 미끄러짐 ' + s.slide.toFixed(2) + ' · 튕김 ' + s.bounce.toFixed(2) + ' · ' + WHEN_NAMES[s.pickWhen] + (s.pool === 'sample' ? ' · 견본 다섯' : '');
   }
+
+  var WHEN_NAMES = { every3: '각자 3번마다 고르기', every2: '각자 2번마다 고르기', loss: '돌 잃을 때 고르기', start: '판 시작에만 고르기' };
 
   function signature() {
     var m = ui.m;
@@ -840,8 +910,11 @@
     var t = e.target.closest('button');
     if (!t) return;
     var m = ui.m;
-    if (t.dataset.pick && m && m.phase === 'pick') {
+    if (t.dataset.reroll !== undefined && m && m.phase === 'pick') {
       if (!canControl(m.pick.player)) return;
+      submit({ type: 'reroll', player: m.pick.player, slot: Number(t.dataset.reroll) });
+    } else if (t.dataset.pick && m && m.phase === 'pick') {
+      if (!canControl(m.pick.player) || t.classList.contains('busy')) return;
       var id = t.dataset.pick;
       if (A.BY_ID[id].target === 'stone' || A.BY_ID[id].target === 'spot') {
         ui.placing = id; // 판에서 돌이나 자리를 누르게 한다
@@ -857,7 +930,6 @@
       A.sandboxSet(m, t.dataset.sandbox, !m.sandboxOn[t.dataset.sandbox]);
     } else if (t.dataset.act) {
       var act = t.dataset.act;
-      if (act === 'reroll' && m && m.pick) submit({ type: 'reroll', player: m.pick.player });
       if (act === 'next-round') { submit({ type: 'nextRound' }); }
       if (act === 'new-match') newMatch();
       if (act === 'home') goHome();
@@ -1108,12 +1180,18 @@
       changed('pickMode');
     });
   });
-  document.querySelectorAll('#seg-trial button').forEach(function (b) {
+  document.querySelectorAll('#seg-when button').forEach(function (b) {
     b.addEventListener('click', function () {
-      if (b.dataset.trial === '1') settings.trial = true;
-      else delete settings.trial;
+      settings.pickWhen = b.dataset.when;
       settings = A.sanitizeSettings(settings);
-      changed('trial');
+      changed('pickWhen');
+    });
+  });
+  document.querySelectorAll('#seg-pool button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      settings.pool = b.dataset.pool;
+      settings = A.sanitizeSettings(settings);
+      changed('pool');
     });
   });
   $('set-default').addEventListener('click', function () {
@@ -1140,7 +1218,7 @@
   function structuralDiff() {
     if (!ui.m || online()) return false;
     var s = ui.m.settings;
-    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || !!s.trial !== !!settings.trial));
+    return s.stoneCount !== settings.stoneCount || s.stoneRadius !== settings.stoneRadius || (ui.screen === 'match' && (s.pickMode !== settings.pickMode || s.pickWhen !== settings.pickWhen || s.pool !== settings.pool));
   }
 
   function fillSettings() {
@@ -1151,7 +1229,8 @@
     $('v-slide').textContent = settings.slide.toFixed(2);
     $('v-bounce').textContent = settings.bounce.toFixed(2);
     document.querySelectorAll('#seg-pick button').forEach(function (b) { b.classList.toggle('on', b.dataset.mode === settings.pickMode); });
-    document.querySelectorAll('#seg-trial button').forEach(function (b) { b.classList.toggle('on', (b.dataset.trial === '1') === !!settings.trial); });
+    document.querySelectorAll('#seg-when button').forEach(function (b) { b.classList.toggle('on', b.dataset.when === settings.pickWhen); });
+    document.querySelectorAll('#seg-pool button').forEach(function (b) { b.classList.toggle('on', b.dataset.pool === settings.pool); });
     $('set-apply').style.display = structuralDiff() ? '' : 'none';
     $('save-note').textContent = storageOk ? '돌 크기는 판 폭에 대한 돌 지름이다. 바꾼 값은 이 기기에 남는다.' : '이 브라우저는 값을 저장하지 못한다. 이번에만 쓴다.';
   }

@@ -2,7 +2,8 @@
  * 증강 자료. 증강 하나가 한 덩어리다.
  *
  * 덩어리에 쓰는 칸
- *   id, no(augments.md 번호), name, desc, grade(견본에는 없음)
+ *   id, no(augments.md 번호), name, desc(긴 효과 글), short(고르는 카드에 쓰는 두세 줄 글),
+ *   grade    'silver' 은 / 'gold' 금 / 'prism' 무지개(augments.md 등급, 임시). 색으로만 보인다. 나오는 비율에는 안 쓴다
  *   target   'stone' 이면 고른 사람이 자기 돌 하나에 붙인다. 'player' 면 사람에게 붙는다.
  *            'spot' 이면 판의 자리 하나에 건다(고르는 자료에 spot: { x, y }, 경기 끝까지 남는다)
  *   color    화면에서 이 증강을 나타내는 색
@@ -47,7 +48,8 @@
       no: 1,
       name: '차돌',
       desc: '내 돌 하나가 두 배 무거워진다. 맞아도 덜 밀리고, 치면 더 멀리 보낸다.',
-      grade: null,
+      short: '돌 하나가 두 배 무겁다. 덜 밀리고 세게 친다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'silver',
       target: 'stone',
       color: '#b5651d',
       mark: '차',
@@ -58,7 +60,8 @@
       no: 2,
       name: '깃털돌',
       desc: '내 돌 하나가 절반으로 가벼워지고, 더 빠르게 쏠 수 있다(발사 속도 한도 1.6배). 맞으면 잘 날아간다.',
-      grade: null,
+      short: '돌 하나가 절반 무게. 1.6배 빠르게 쏜다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'silver',
       target: 'stone',
       color: '#2aa7c9',
       mark: '깃',
@@ -69,14 +72,16 @@
       no: 5,
       name: '연타',
       desc: '상대 돌을 떨어뜨리면 한 번 더 친다. 한 차례에 한 번까지.',
-      grade: null,
+      short: '상대 돌을 떨어뜨리면 한 번 더 친다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'gold',
       target: 'player',
       color: '#7b4fd6',
       hooks: {
         afterShot: function (ctx) {
           if (ctx.shot.oppFell > 0 && !ctx.turnMem.used) {
             ctx.turnMem.used = true;
-            ctx.emit({ type: 'augment', id: 'combo', text: '연타! 한 번 더' });
+            var cs = ctx.match.stones[ctx.shot.stoneId];
+            ctx.emit({ type: 'augment', id: 'combo', text: '연타! 한 번 더', x: cs && cs.x, y: cs && cs.y });
             return { extraShot: true };
           }
           return null;
@@ -91,7 +96,8 @@
       no: 9,
       name: '폭탄돌',
       desc: '판마다 한 번, 내가 튕긴 돌이 처음 부딪힌 자리에서 터져 둘레의 돌을 모두 밀어낸다. 내 돌도 밀린다.',
-      grade: null,
+      short: '판마다 한 번, 처음 부딪힌 자리에서 터진다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'prism',
       target: 'player',
       color: '#e0422f',
       toggle: { label: '폭탄', default: true },
@@ -112,7 +118,8 @@
       no: 14,
       name: '낙하산',
       desc: '판마다 한 번, 내 돌이 처음 떨어질 때 떨어진 쪽 가장자리에 다시 놓인다.',
-      grade: null,
+      short: '판마다 한 번, 떨어진 내 돌이 가장자리로 돌아온다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'gold',
       target: 'player',
       color: '#2e9e5b',
       hooks: {
@@ -135,7 +142,8 @@
       no: 10,
       name: '찰떡',
       desc: '내 돌이 상대 돌을 치면 그 자리에 멈추고 힘을 전부 넘긴다.',
-      grade: null,
+      short: '상대 돌을 치면 내 돌은 서고 힘을 다 넘긴다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'silver',
       trial: true,
       target: 'player',
       color: '#c2185b',
@@ -158,7 +166,7 @@
           var mem = ctx.shotMem();
           if (!mem.told) {
             mem.told = true;
-            ctx.emit({ type: 'augment', id: 'sticky', text: '찰떡! 힘을 다 넘겼다' });
+            ctx.emit({ type: 'augment', id: 'sticky', text: '찰떡! 힘을 다 넘겼다', x: h.mine.x, y: h.mine.y });
           }
         }
       }
@@ -168,7 +176,8 @@
       no: 11,
       name: '꿰뚫기',
       desc: '처음 맞힌 돌을 밀고도 속도가 거의 줄지 않는다.',
-      grade: null,
+      short: '처음 맞힌 돌을 밀고도 거의 그대로 간다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'gold',
       trial: true,
       target: 'player',
       color: '#00897b',
@@ -181,7 +190,8 @@
           if (c.a.id === ctx.shot.stoneId) { c.a.vx = c.pre.avx * keep; c.a.vy = c.pre.avy * keep; }
           else if (c.b.id === ctx.shot.stoneId) { c.b.vx = c.pre.bvx * keep; c.b.vy = c.pre.bvy * keep; }
           else return;
-          ctx.emit({ type: 'augment', id: 'pierce', text: '꿰뚫기!' });
+          var ps = c.a.id === ctx.shot.stoneId ? c.a : c.b;
+          ctx.emit({ type: 'augment', id: 'pierce', text: '꿰뚫기!', x: ps.x, y: ps.y });
         }
       }
     },
@@ -190,7 +200,8 @@
       no: 4,
       name: '고무돌',
       desc: '내 돌 하나가 부딪히면 세게 튕겨 나온다.',
-      grade: null,
+      short: '돌 하나가 부딪히면 세게 튕겨 나온다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'silver',
       trial: true,
       target: 'stone',
       color: '#f57c00',
@@ -202,7 +213,8 @@
       no: 3,
       name: '왕돌',
       desc: '내 돌 하나가 1.5배 커진다. 표적도 커진다.',
-      grade: null,
+      short: '돌 하나가 1.5배 커진다. 표적도 커진다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'gold',
       trial: true,
       target: 'stone',
       color: '#8e24aa',
@@ -214,7 +226,8 @@
       no: 20,
       name: '배수진',
       desc: '내 돌이 둘 이하로 남으면 남은 돌이 모두 차돌이 된다.',
-      grade: null,
+      short: '내 돌이 둘 이하면 모두 차돌이 된다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'gold',
       trial: true,
       target: 'player',
       color: '#6d4c41',
@@ -238,7 +251,8 @@
       no: 21,
       name: '마지막 한 알',
       desc: '내 돌이 하나 남으면 한 차례에 두 번 친다.',
-      grade: null,
+      short: '내 돌이 하나 남으면 한 차례에 두 번 친다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'prism',
       trial: true,
       target: 'player',
       color: '#d4a017',
@@ -246,7 +260,8 @@
         afterShot: function (ctx) {
           if (ctx.alive() === 1 && !ctx.turnMem.used) {
             ctx.turnMem.used = true;
-            ctx.emit({ type: 'augment', id: 'lastOne', text: '마지막 한 알! 한 번 더' });
+            var ls = ctx.match.stones[ctx.shot.stoneId];
+            ctx.emit({ type: 'augment', id: 'lastOne', text: '마지막 한 알! 한 번 더', x: ls && ls.x, y: ls && ls.y });
             return { extraShot: true };
           }
           return null;
@@ -261,7 +276,8 @@
       no: 13,
       name: '도미노',
       desc: '내 돌에 맞은 상대 돌이 다른 돌을 칠 때 힘이 줄지 않는다.',
-      grade: null,
+      short: '맞은 상대 돌이 다른 돌을 칠 때 힘이 안 준다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'gold',
       trial: true,
       target: 'player',
       color: '#3949ab',
@@ -291,7 +307,8 @@
       no: 16,
       name: '얼음판',
       desc: '상대 쪽 절반이 미끄러워진다.',
-      grade: null,
+      short: '상대 쪽 절반이 미끄러워진다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'silver',
       trial: true,
       target: 'player',
       color: '#4fc3f7',
@@ -302,7 +319,8 @@
       no: 17,
       name: '구멍',
       desc: '내가 고른 자리에 구멍 하나를 뚫는다. 누구 돌이든 빠지면 떨어진 것이다.',
-      grade: null,
+      short: '고른 자리에 구멍. 누구 돌이든 빠지면 탈락.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'prism',
       trial: true,
       target: 'spot', // 고른 뒤 판에서 자리를 누른다. 경기 끝까지 남는다
       color: '#5d4037',
@@ -314,7 +332,8 @@
       no: 12,
       name: '분신',
       desc: '판마다 한 번, 튕긴 돌이 둘로 갈라져 나란히 나간다. 갈라진 하나는 차례가 끝나면 사라진다.',
-      grade: null,
+      short: '판마다 한 번, 튕긴 돌이 둘로 갈라져 나간다.', // 고르는 카드에 쓰는 짧은 글
+      grade: 'prism',
       trial: true,
       target: 'player',
       color: '#7cb342',
@@ -327,7 +346,7 @@
           var s = ctx.match.stones[ctx.shot.stoneId];
           if (ctx.api.spawnClone(s)) {
             ctx.roundMem.used = true;
-            ctx.emit({ type: 'augment', id: 'clone', text: '분신!' });
+            ctx.emit({ type: 'augment', id: 'clone', text: '분신!', x: s.x, y: s.y });
           }
         },
         status: function (ctx) {

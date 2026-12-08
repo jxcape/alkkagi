@@ -85,10 +85,17 @@
       if (k === 'stoneCount' || k === 'stoneRadius') v = Math.round(v);
       s[k] = v;
     });
-    // 시험 증강 섞기. 켰을 때만 칸을 둔다(끈 경기의 상태가 0fc7e97 판과 글자까지 같게)
-    if (src.trial === true) s.trial = true;
+    // 증강 고르는 때: 각자 3번 칠 때마다(기본) / 2번 칠 때마다 / 돌을 잃을 때마다 / 판 시작할 때만
+    s.pickWhen = PICK_WHEN.indexOf(src.pickWhen) >= 0 ? src.pickWhen : 'every3';
+    // 증강 묶음: 전부(기본, 열다섯) / 견본 다섯. 예전 설정의 trial 칸은 이제 쓰지 않는다
+    s.pool = src.pool === 'sample' ? 'sample' : 'all';
     return s;
   }
+  var PICK_WHEN = ['every3', 'every2', 'loss', 'start'];
+
+  // 예전 판(a16f314까지)이 저장한 경기에는 pickWhen, pool 칸이 없다. 그 경기는 예전 규칙대로 잇는다
+  function pickWhenOf(m) { return m.settings.pickWhen || 'start'; }
+  function poolKindOf(m) { return m.settings.pool || (m.settings.trial ? 'all' : 'sample'); }
 
   // 씨앗 난수(mulberry32). 상태가 숫자 하나라 JSON 으로 그대로 넘어간다.
   function rand(m) {
@@ -226,6 +233,9 @@
   function beginRound(m, withPick) {
     m.roundMem = [{}, {}];
     m.turnMem = [{}, {}];
+    m.roundTurns = [0, 0]; // 이번 판에 각자 끝낸 차례 수
+    m.midPicks = 0; // 이번 판에 연 판 중간 고르기 수
+    m.turnLoss = [false, false]; // 이번 차례에 돌을 잃었나
     m.turn = m.starter;
     m.shot = null;
     m.acc = 0;
@@ -234,13 +244,7 @@
     var pickers = [];
     if (withPick === true) pickers = [m.starter, 1 - m.starter];
     else if (typeof withPick === 'number') pickers = [withPick];
-    pickers = pickers.filter(function (p) { return poolFor(m, p).length > 0; });
-    if (pickers.length) {
-      m.pick = { player: pickers[0], queue: pickers.slice(1), offer: [], rerolled: false };
-      m.pick.offer = drawOffer(m, pickers[0], []);
-      m.phase = 'pick';
-      emit(m, { type: 'pickStart', player: pickers[0] });
-    } else {
+    if (!openPick(m, pickers, false)) {
       m.pick = null;
       m.phase = 'aim';
       emit(m, { type: 'turn', player: m.turn, roundStart: true });
@@ -249,10 +253,54 @@
 
   // ---------- 증강 고르기 ----------
 
+  // 고를 수 있는 증강: 아직 안 가진 것, 묶음에 든 것. 돌 증강은 붙일 수 있는 살아 있는 돌이 있을 때만
   function poolFor(m, p) {
     var have = {};
     m.owned[p].forEach(function (o) { have[o.id] = true; });
-    return AUGMENTS.filter(function (a) { return !have[a.id] && (!a.trial || m.settings.trial); }).map(function (a) { return a.id; });
+    var all = poolKindOf(m) === 'all';
+    var stoneOk = null;
+    return AUGMENTS.filter(function (a) {
+      if (have[a.id] || (a.trial && !all)) return false;
+      if (a.target === 'stone') {
+        if (stoneOk === null) stoneOk = stoneSlotsNow(m, p).length > 0;
+        return stoneOk;
+      }
+      return true;
+    }).map(function (a) { return a.id; });
+  }
+
+  // 고르기를 연다. 고를 것이 없는 사람은 건너뛴다. 아무도 없으면 false
+  function openPick(m, pickers, mid) {
+    pickers = pickers.filter(function (p) { return poolFor(m, p).length > 0; });
+    if (!pickers.length) return false;
+    m.pick = { player: pickers[0], queue: pickers.slice(1), offer: [], rerolled: [], discarded: [], mid: !!mid };
+    m.pick.offer = drawOffer(m, pickers[0], []);
+    m.pick.rerolled = m.pick.offer.map(function () { return false; });
+    m.phase = 'pick';
+    emit(m, { type: 'pickStart', player: pickers[0], mid: !!mid });
+    return true;
+  }
+
+  // 판 중간 고르기를 열 사람들(차례가 끝났을 때 부른다). 다음에 칠 사람이 먼저 고른다
+  function midPickers(m) {
+    var when = pickWhenOf(m);
+    var order = [m.turn, 1 - m.turn];
+    if (when === 'every3' || when === 'every2') {
+      var n = when === 'every3' ? 3 : 2;
+      if (!m.roundTurns) return [];
+      if (Math.min(m.roundTurns[0], m.roundTurns[1]) >= ((m.midPicks || 0) + 1) * n) {
+        m.midPicks = (m.midPicks || 0) + 1;
+        return order;
+      }
+      return [];
+    }
+    if (when === 'loss') {
+      if (!m.turnLoss) return [];
+      var out = order.filter(function (p) { return m.turnLoss[p]; });
+      m.turnLoss = [false, false];
+      return out;
+    }
+    return [];
   }
 
   function drawOffer(m, p, avoid) {
@@ -262,9 +310,25 @@
     return fresh.concat(old).slice(0, 3);
   }
 
-  // 다시 뽑기는 고를 때마다 한 번. 남은 증강이 3개 이하면 바뀔 것이 없어서 막는다.
-  function canReroll(m) {
-    return !!(m.pick && m.phase === 'pick' && !m.pick.rerolled && poolFor(m, m.pick.player).length > 3);
+  // 카드마다 다시 뽑기. 고를 때마다 카드 한 장에 한 번. 새 카드는 다른 두 장, 가진 것, 이번에 버린 카드와 겹치지 않는다
+  function rerolledAt(m, i) {
+    var r = m.pick.rerolled;
+    return Array.isArray(r) ? !!r[i] : !!r; // 예전 판의 상태는 true/false 하나
+  }
+  function rerollCandidates(m, i) {
+    var offer = m.pick.offer;
+    var disc = m.pick.discarded || [];
+    return poolFor(m, m.pick.player).filter(function (id) { return offer.indexOf(id) < 0 && disc.indexOf(id) < 0; });
+  }
+  function canReroll(m, i) {
+    if (!m.pick || m.phase !== 'pick') return false;
+    if (i === undefined) {
+      for (var j = 0; j < m.pick.offer.length; j++) if (canReroll(m, j)) return true;
+      return false;
+    }
+    if (!(i >= 0 && i < m.pick.offer.length) || Math.floor(i) !== i) return false;
+    if (rerolledAt(m, i)) return false;
+    return rerollCandidates(m, i).length > 0;
   }
 
   function grantAugment(m, p, id, stoneIdx, spot) {
@@ -275,6 +339,14 @@
     m.owned[p].push(entry);
     if (a.toggle) m.toggles[p][id] = !!a.toggle.default;
     applyStoneAugments(m);
+  }
+
+  // 지금 돌 증강을 붙일 수 있는 자리: 비어 있고 그 돌이 판 위에 살아 있는 자리
+  function stoneSlotsNow(m, p) {
+    return freeStoneSlots(m, p).filter(function (i) {
+      var st = stoneOf(m, p, i);
+      return !!(st && st.alive);
+    });
   }
 
   // 돌에 붙는 증강을 붙일 수 있는 자리 번호들
@@ -321,20 +393,22 @@
   }
 
   function advancePick(m) {
+    var mid = !!m.pick.mid;
     while (m.pick.queue.length) {
       var next = m.pick.queue.shift();
       var offer = drawOffer(m, next, []);
       if (!offer.length) continue;
       m.pick.player = next;
-      m.pick.rerolled = false;
       m.pick.offer = offer;
+      m.pick.rerolled = offer.map(function () { return false; });
+      m.pick.discarded = [];
       m.phase = 'pick';
-      emit(m, { type: 'pickStart', player: next });
+      emit(m, { type: 'pickStart', player: next, mid: mid });
       return;
     }
     m.pick = null;
     m.phase = 'aim';
-    emit(m, { type: 'turn', player: m.turn, roundStart: true });
+    emit(m, { type: 'turn', player: m.turn, roundStart: !mid });
   }
 
   // ---------- 사람이 하는 일 ----------
@@ -383,7 +457,7 @@
         var slot = null;
         var spot = null;
         if (aug.target === 'stone') {
-          if (freeStoneSlots(m, p).indexOf(a.stone) < 0) return fail('붙일 수 없는 돌이다');
+          if (stoneSlotsNow(m, p).indexOf(a.stone) < 0) return fail('붙일 수 없는 돌이다');
           slot = a.stone;
         } else if (aug.target === 'spot') {
           if (!a.spot || !spotOk(m, Number(a.spot.x), Number(a.spot.y), a.id)) return fail('그 자리에는 뚫을 수 없다');
@@ -396,9 +470,16 @@
       }
       case 'reroll': {
         if (!m.pick || p !== m.pick.player) return fail('고를 차례가 아니다');
-        if (!canReroll(m)) return fail('다시 뽑을 수 없다');
-        m.pick.offer = drawOffer(m, p, m.pick.offer);
-        m.pick.rerolled = true;
+        var slotI = Number(a.slot);
+        if (!canReroll(m, slotI)) return fail('다시 뽑을 수 없다');
+        var cand = rerollCandidates(m, slotI);
+        var nextId = cand[Math.floor(rand(m) * cand.length)];
+        if (!Array.isArray(m.pick.rerolled)) m.pick.rerolled = m.pick.offer.map(function () { return !!m.pick.rerolled; });
+        if (!m.pick.discarded) m.pick.discarded = [];
+        m.pick.discarded.push(m.pick.offer[slotI]);
+        m.pick.offer[slotI] = nextId;
+        m.pick.rerolled[slotI] = true;
+        emit(m, { type: 'reroll', player: p, slot: slotI, id: nextId });
         return { ok: true };
       }
       case 'toggle': {
@@ -799,6 +880,7 @@
       }
       s.pendingFall = false;
       s.alive = false;
+      if (m.turnLoss) m.turnLoss[s.owner] = true;
       if (s.owner === shot.player) shot.ownFell++;
       else shot.oppFell++;
       emit(m, { type: 'fall', player: s.owner, stoneId: s.id, x: s.fallX, y: s.fallY });
@@ -847,13 +929,15 @@
     var extra = runHook(m, shot.player, 'afterShot', null, true).some(function (r) { return r && r.extraShot; });
     m.shot = null;
 
-    // 5. 차례 넘기기
+    // 5. 차례 넘기기. 차례가 끝났으면 판 중간 고르기를 볼 때다
     if (!extra) {
       dropClones();
+      if (m.roundTurns) m.roundTurns[m.turn]++;
       m.turn = 1 - m.turn;
       m.turnMem[m.turn] = {};
     }
     m.phase = 'aim';
+    if (!extra && openPick(m, midPickers(m), true)) return;
     emit(m, { type: 'turn', player: m.turn, extra: extra });
   }
 
@@ -990,7 +1074,7 @@
 
   return {
     // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
-    BUILD: '2026-12-08a',
+    BUILD: '2026-12-08b',
     W: W,
     H: H,
     DT: DT,
@@ -1009,6 +1093,9 @@
     act: act,
     canReroll: canReroll,
     freeStoneSlots: freeStoneSlots,
+    stoneSlotsNow: stoneSlotsNow,
+    rerollCandidates: rerollCandidates,
+    PICK_WHEN: PICK_WHEN,
     grantAugment: grantAugment,
     spotOk: spotOk,
     holesOf: holesOf,

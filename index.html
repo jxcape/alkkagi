@@ -160,7 +160,7 @@
     display: none;
     flex-direction: column;
     align-items: stretch;
-    justify-content: center;
+    justify-content: flex-start; /* 안쪽 .inner 의 margin:auto 로 가운데. 넘치면 위에서부터 보이고 내려 본다 */
     padding: 16px;
     gap: 10px;
     overflow-y: auto;
@@ -262,11 +262,45 @@
   .me-tag { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: #f2f2ee; color: #1d1d1d; }
   .wait-note { text-align: center; color: var(--muted); font-size: 14px; }
 
+  /* 설정 줄 하나를 다 쓰는 고르기 */
+  .set-row.col { flex-direction: column; align-items: stretch; gap: 6px; }
+  .seg.wide { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .seg.wide button { padding: 6px 2px; font-size: 12.5px; min-height: 44px; }
+
+  /* 고르는 화면: 세로로 긴 카드 세 장 */
+  .pcards { display: flex; gap: 8px; justify-content: center; width: 100%; }
+  .pslot { flex: 1 1 0; min-width: 0; max-width: 150px; display: flex; flex-direction: column; gap: 6px; }
+  .pcard { position: relative; width: 100%; height: 232px; padding: 0; border: none; background: transparent; perspective: 900px; min-height: 0; border-radius: 12px; }
+  .pcard:active { transform: none; }
+  .pcard-inner { position: absolute; inset: 0; transition: transform 0.2s ease-in-out; transform-style: preserve-3d; }
+  .pcard.enter .pcard-inner { transition-duration: 0.4s; }
+  .pcard.back .pcard-inner { transform: rotateY(180deg); }
+  .pcard.busy { pointer-events: none; }
+  .face { position: absolute; inset: 0; -webkit-backface-visibility: hidden; backface-visibility: hidden; border-radius: 12px; display: flex; flex-direction: column; align-items: center; padding: 14px 7px 8px; text-align: center; overflow: hidden; }
+  .face.back { transform: rotateY(180deg); background: repeating-linear-gradient(45deg, #2b313a 0 8px, #353d48 8px 16px); border: 2px solid #48515d; }
+  .face.back::after { content: ''; width: 34px; height: 34px; margin: auto; border-radius: 50%; border: 3px solid #5b6572; }
+  .face.front { background: var(--panel); border: 3px solid var(--gc); }
+  .face.front::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 7px; background: var(--gc); }
+  .g-silver { --gc: #c3cad2; }
+  .g-gold { --gc: #e9b526; }
+  .g-prism { --gc: #b98cff; }
+  .g-prism .face.front { border: 3px solid transparent; background: linear-gradient(var(--panel), var(--panel)) padding-box, linear-gradient(135deg, #ff5f6d, #ffc371, #47e891, #4facfe, #b06ab3) border-box; box-shadow: 0 0 14px rgba(185, 140, 255, 0.55); }
+  .g-prism .face.front::before { background: linear-gradient(90deg, #ff5f6d, #ffc371, #47e891, #4facfe, #b06ab3); }
+  .pmark { width: 36px; height: 36px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 16px; color: #fff; background: var(--c); border: 3px solid rgba(255, 255, 255, 0.25); }
+  .pname { margin-top: 8px; font-size: 18px; font-weight: 800; line-height: 1.15; color: var(--c); word-break: keep-all; }
+  .pshort { margin-top: 8px; font-size: 12.5px; line-height: 1.38; color: var(--text); word-break: keep-all; }
+  .pwhere { margin-top: auto; font-size: 11px; color: var(--muted); line-height: 1.3; word-break: keep-all; }
+  .preroll { min-height: 44px; font-size: 13px; padding: 4px 2px; }
+  .preroll[disabled] { opacity: 0.35; }
+  .pick-hint { text-align: center; color: var(--muted); font-size: 12.5px; margin: 0; }
+  @media (prefers-reduced-motion: reduce) { .pcard-inner { transition: none !important; } }
+
   /* 시험 증강 */
   .trial-tag { display: inline-block; font-size: 10px; font-weight: 800; line-height: 1.3; padding: 0 5px; margin-left: 4px; border-radius: 6px; background: var(--gold); color: #1d1d1d; vertical-align: 1px; }
   .bar .row.scroll { flex-wrap: nowrap; overflow-x: auto; pointer-events: auto; touch-action: pan-x; scrollbar-width: none; padding-bottom: 2px; }
   .bar .row.scroll::-webkit-scrollbar { display: none; }
   .bar .row.scroll .chip-btn { flex: none; }
+  .bar .row.scroll .chip { flex: none; }
 </style>
 
 <div id="app">
@@ -305,10 +339,11 @@
         <h2>설정</h2>
         <div class="set-row"><label>돌 수</label><div class="stepper"><button data-step="-1">−</button><span class="val" id="v-stoneCount"></span><button data-step="1">+</button></div></div>
         <div class="set-row"><label for="s-stoneRadius">돌 크기</label><input type="range" id="s-stoneRadius"><span class="val" id="v-stoneRadius"></span></div>
-        <div class="set-row"><label>증강 고르기</label><div class="seg" id="seg-pick"><button data-mode="both">둘 다 고른다</button><button data-mode="loser">진 사람만</button></div></div>
-        <div class="set-row"><label>시험 증강 섞기</label><div class="seg" id="seg-trial"><button data-trial="0">끔</button><button data-trial="1">켬</button></div></div>
-        <p class="set-note">시험 증강을 섞으면 아직 넣을지 정하지 않은 후보 증강 열 개가 고르는 카드에 같이 나온다. 카드에 "시험"이라고 붙는다.</p>
-        <p class="set-note">돌 수, 돌 크기, 증강 고르기, 시험 증강 섞기는 새로 시작할 때부터 바뀐다. 방을 만들면 이 설정으로 경기를 한다.</p>
+        <div class="set-row col"><label>증강 고르는 때</label><div class="seg wide" id="seg-when"><button data-when="every3">각자 3번마다</button><button data-when="every2">2번마다</button><button data-when="loss">돌 잃을 때</button><button data-when="start">판 시작만</button></div></div>
+        <div class="set-row"><label>판 시작 고르기</label><div class="seg" id="seg-pick"><button data-mode="both">둘 다 고른다</button><button data-mode="loser">진 사람만</button></div></div>
+        <div class="set-row"><label>증강 묶음</label><div class="seg" id="seg-pool"><button data-pool="all">전부</button><button data-pool="sample">견본 다섯</button></div></div>
+        <p class="set-note">"각자 3번마다"는 판을 시작할 때, 그리고 둘이 3번씩 칠 때마다 둘 다 하나씩 더 고른다. "돌 잃을 때"는 판을 시작할 때와, 한 번 친 결과로 돌을 잃은 사람이 고른다. "판 시작 고르기"는 판을 시작할 때의 고르기에만 걸린다.</p>
+        <p class="set-note">이 줄들은 새로 시작할 때부터 바뀐다. 방을 만들면 이 설정으로 경기를 한다.</p>
         <h3 class="set-h">손맛 (바로 바뀐다)</h3>
         <div class="set-row"><label for="s-power">힘</label><input type="range" id="s-power"><span class="val" id="v-power"></span></div>
         <div class="set-row"><label for="s-slide">미끄러짐</label><input type="range" id="s-slide"><span class="val" id="v-slide"></span></div>
