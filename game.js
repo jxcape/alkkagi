@@ -80,7 +80,7 @@
   var AIM_KEYS = ['aimMode', 'miss', 'wobble']; // 치는 법: 화면만 쓰므로 한 기기 경기 중에도 바로 바뀐다
 
   // 증강 시험판에서 돌에 붙는 증강을 붙일 흑 돌 자리(돌 수에 맞춰 줄인다)
-  var SANDBOX_STONE = { heavy: 1, feather: 3, rubber: 4, king: 0 };
+  var SANDBOX_STONE = { heavy: 1, feather: 3, rubber: 4, king: 0, crown: 2 };
 
   var BY_ID = {};
   AUGMENTS.forEach(function (a) { BY_ID[a.id] = a; });
@@ -126,6 +126,9 @@
     // 6판 맵 요소: 넣기(기본) / 빼기. 맵: 크리스마스(기본) / 바다 / 숲. 빼기면 맵은 크리스마스뿐
     s.mapEls = src.mapEls === 'off' ? 'off' : 'on';
     s.map = MAPS.indexOf(src.map) >= 0 && s.mapEls === 'on' ? src.map : 'xmas';
+    // 7판 프리즘: 넣기(기본, 은·금·프리즘 1/3씩) / 빼기(은 60 : 금 40). 선물 흩어 놓기: 맵 요소를 넣으면 켠다(off 는 시험용)
+    s.prism = src.prism === 'off' ? 'off' : 'on';
+    s.scatter = src.scatter === 'off' ? 'off' : 'on';
     // 증강 묶음: 전부(기본, 열다섯) / 견본 다섯. 예전 설정의 trial 칸은 이제 쓰지 않는다
     s.pool = src.pool === 'sample' ? 'sample' : 'all';
     return s;
@@ -134,7 +137,14 @@
   var WOBBLES = ['none', 'low', 'mid', 'high'];
   var WOBBLE_DEG = { none: 0, low: 5, mid: 10, high: 16 }; // 꽉 당겼을 때 좌우로 흔들리는 각도
   var WOBBLE_PERIOD = 1.0; // 한 번 왔다 갔다 하는 데 걸리는 초
-  var SILVER_RATE = 0.6; // 고르기가 열릴 때 은이 나올 비율(나머지 금)
+  var SILVER_RATE = 0.6; // 고르기가 열릴 때 은이 나올 비율(나머지 금). 프리즘을 넣으면 은·금·프리즘 1/3씩
+  // 예전 판이 저장한 경기(prism 칸 없음)는 "빼기"로 잇는다
+  function prismOn(m) { return !!m.settings && m.settings.prism === 'on'; }
+  function rollGrade(m) {
+    var r = rand(m);
+    if (!prismOn(m)) return r < SILVER_RATE ? 'silver' : 'gold';
+    return r < 1 / 3 ? 'silver' : r < 2 / 3 ? 'gold' : 'prism';
+  }
 
   // 당기는 동안의 흔들림(라디안). 세기 k(0~1)가 클수록 크게, 침착을 가졌으면 줄어든다. t 는 당기기 시작한 뒤 초
   function wobbleAngle(m, p, k, t) {
@@ -271,7 +281,12 @@
     if (!mapOn(m)) return !a.mapSet;
     return !a.map || a.map === mapOf(m);
   }
-  function augName(m, id) { var a = BY_ID[id]; return a ? (mapOn(m) && a.mapName ? a.mapName : a.name) : id; }
+  function augName(m, id) {
+    var a = BY_ID[id];
+    if (!a) return id;
+    if (mapOn(m) && a.mapNames && a.mapNames[mapOf(m)]) return a.mapNames[mapOf(m)];
+    return mapOn(m) && a.mapName ? a.mapName : a.name;
+  }
   function augText(m, id, key) { var a = BY_ID[id]; if (!a) return ''; var k = 'map' + key.charAt(0).toUpperCase() + key.slice(1); return mapOn(m) && a[k] ? a[k] : a[key]; }
   // 바다: 물이라 잘 안 나간다. 마찰과 속도에 비례한 줄어듦에 drag 를 곱하면 같은 힘에 가는 거리가 1/drag 배다.
   // 꽉 친 돌이 혼자 가는 거리가 판 세로의 0.9 → 0.6(1/1.5). 맞은 돌도 같다(임시 값)
@@ -482,7 +497,13 @@
     for (i = 0; i < stones.length; i++) {
       s = stones[i];
       if (!s.alive) continue;
+      var lumberBy = lumberOwner(m);
       for (j = 0; j < trees.length; j++) {
+        if (lumberBy >= 0 && shot && s.id === shot.stoneId && Math.hypot(s.x - trees[j].x, s.y - trees[j].y) < s.r + trees[j].r && uproot(m, s, j)) {
+          sledEnd(s);
+          j--;
+          continue;
+        }
         hitV = bounceCircle(s, trees[j].x, trees[j].y, trees[j].r, e);
         if (hitV >= 0) sledEnd(s);
         if (hitV > HIT_MIN * K) emit(m, { type: 'tree', x: trees[j].x, y: trees[j].y, power: Math.min(1, hitV / (C.V_MAX * K)) });
@@ -568,6 +589,339 @@
       if (o !== s && o.alive && Math.hypot(o.x - x, o.y - y) < o.r + s.r) return true;
     }
     return false;
+  }
+
+  // ---------- 12/9 7판: 프리즘 여섯(임시 묶음, plan.md 7판) ----------
+  // 모두 판(round) 하나에만 걸린다. 경기 상태 칸: m.sudden(끝장), m.shark(상어), m.quake(큰 흔들림), m.logs(굴러가는 나무)
+  var DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // 판 좌표: 위, 오른쪽, 아래, 왼쪽
+  function roundOnlyClear(m) {
+    if (!prismOn(m)) return;
+    var removed = false;
+    for (var q = 0; q < 2; q++) {
+      var before = m.owned[q].length;
+      m.owned[q] = m.owned[q].filter(function (o) { return !BY_ID[o.id] || !BY_ID[o.id].roundOnly; });
+      if (m.owned[q].length !== before) removed = true;
+    }
+    m.sudden = null;
+    m.shark = null;
+    m.quake = null;
+    m.logs = [];
+    if (removed) checkSynergy(m);
+  }
+  // 고른 순간 판에 일이 생기는 것(끝장, 상어, 큰 흔들림, 산타 자루)
+  function prismGrant(m, p, id, entry) {
+    if (!prismOn(m)) return;
+    if (id === 'sudden' && !m.sudden) {
+      m.sudden = { by: p };
+      emit(m, { type: 'sudden', player: p });
+    } else if (id === 'shark' && !m.shark) {
+      m.shark = { turns: 0, mark: null, by: p };
+      emit(m, { type: 'sharkCome', player: p });
+    } else if (id === 'quake') {
+      m.quake = { dir: entry.dir, by: p };
+      emit(m, { type: 'quakeWarn', player: p, dir: entry.dir });
+    } else if (id === 'sack') {
+      dropSack(m, p);
+    }
+  }
+  // 68 산타 자루: 빈 자리에 금 선물 다섯(하나는 석탄). 씨앗 난수라 두 기기에서 같다
+  function dropSack(m, p) {
+    var v = BY_ID.sack.value;
+    if (!m.gifts) m.gifts = [];
+    if (!m.giftWait) m.giftWait = [];
+    if (m.giftSeq === undefined) m.giftSeq = 0;
+    var coal = Math.floor(rand(m) * v.count);
+    var placed = [];
+    var gr = giftRadius(m);
+    for (var k = 0; k < v.count; k++) {
+      for (var t = 0; t < 40; t++) {
+        var x = gr + 10 + rand(m) * (W - 2 * (gr + 10));
+        var y = H * (v.band[0] + rand(m) * (v.band[1] - v.band[0]));
+        if (!giftFree(m, x, y)) continue;
+        var g = { id: ++m.giftSeq, x: x, y: y, sack: true };
+        if (k === coal) g.coal = true;
+        m.gifts.push(g);
+        placed.push({ x: x, y: y });
+        break;
+      }
+    }
+    emit(m, { type: 'sack', player: p, spots: placed });
+  }
+  // 자루 선물을 열었다: 금 증강 하나, 석탄이면 가진 증강 하나를 잃는다
+  function openSack(m, g, s) {
+    var p = s.owner;
+    if (g.coal) {
+      var list = m.owned[p];
+      var lost = null;
+      if (list.length) {
+        var idx = Math.floor(rand(m) * list.length);
+        lost = list.splice(idx, 1)[0].id;
+        delete m.toggles[p][lost];
+        applyStoneAugments(m);
+      }
+      checkSynergy(m);
+      emit(m, { type: 'coal', x: g.x, y: g.y, player: p, id: lost, stoneId: s.id });
+      return;
+    }
+    var slotFree = freeStoneSlots(m, p).indexOf(s.idx) >= 0;
+    var c = poolFor(m, p).filter(function (id) {
+      var a = BY_ID[id];
+      return a.grade === 'gold' && a.target !== 'spot' && a.target !== 'dir' && (a.target !== 'stone' || slotFree);
+    });
+    var id = null;
+    if (c.length) {
+      id = c[Math.floor(rand(m) * c.length)];
+      var a = BY_ID[id];
+      m.owned[p].push({ id: id, stone: a.target === 'stone' ? s.idx : null });
+      if (a.toggle) m.toggles[p][id] = !!a.toggle.default;
+      applyStoneAugments(m);
+    }
+    checkSynergy(m);
+    emit(m, { type: 'gift', x: g.x, y: g.y, player: p, id: id, stoneId: s.id, giftId: g.id, mode: 'sack' });
+  }
+  // 70 상어: 차례가 every 번 넘어갈 때마다 가장자리에 가장 가까운 돌 하나를 문다. 한 차례 전에 표시
+  function tickShark(m) {
+    if (!prismOn(m) || !m.shark) return null;
+    var every = BY_ID.shark.value.every;
+    m.shark.turns++;
+    var ph = m.shark.turns % every;
+    if (ph === every - 1) {
+      var best = [], bd = Infinity;
+      m.stones.forEach(function (st) {
+        if (!st.alive || st.clone) return;
+        var d = Math.min(st.x, W - st.x, st.y, H - st.y);
+        if (d < bd - 1e-6) { bd = d; best = [st]; } else if (Math.abs(d - bd) <= 1e-6) best.push(st);
+      });
+      if (!best.length) { m.shark.mark = null; return null; }
+      var tgt = best.length > 1 ? best[Math.floor(rand(m) * best.length)] : best[0];
+      m.shark.mark = tgt.id;
+      emit(m, { type: 'sharkMark', stoneId: tgt.id, player: tgt.owner, x: tgt.x, y: tgt.y });
+      return null;
+    }
+    if (ph === 0 && m.shark.mark !== null) {
+      var s = stoneById(m, m.shark.mark);
+      m.shark.mark = null;
+      if (!s || !s.alive) return null; // 표시한 돌이 그사이 빠졌으면 이번에는 안 문다
+      dropStone(m, s);
+      emit(m, { type: 'shark', player: s.owner, stoneId: s.id, x: s.x, y: s.y, r: s.r, aug: s.aug });
+      return [s];
+    }
+    return null;
+  }
+  function stoneById(m, id) {
+    for (var i = 0; i < m.stones.length; i++) if (m.stones[i].id === id) return m.stones[i];
+    return null;
+  }
+  // 차례 밖에서 돌을 빼낸다(상어, 큰 흔들림). 낙하산·생존 덤은 안 걸리고 고르기도 안 열린다
+  function dropStone(m, s) {
+    s.alive = false;
+    s.pendingFall = false;
+    s.fallTime = m.time;
+    s.fallX = s.x;
+    s.fallY = s.y;
+    s.vx = 0;
+    s.vy = 0;
+    emit(m, { type: 'fall', player: s.owner, stoneId: s.id, x: s.x, y: s.y, by: 'prism' });
+  }
+  // 66 큰 흔들림: 모든 돌을 한 방향으로 민다. 앞쪽 돌부터 옮기고, 나무·벽·벌집·기둥·덩굴이나 먼저 옮긴 돌에 닿으면 거기서 선다.
+  // 울타리가 선 가장자리는 넘지 않는다. 가운데가 판 밖으로 나가거나 구멍에 들면 빠진다
+  function quakeDist(m) {
+    var v = BY_ID.quake.value;
+    var R = m.settings.stoneRadius;
+    var back = 0.12 * H + R * 0.5; // 뒷줄 돌의 가운데와 가장자리 사이
+    return Math.min(v.dist * R, v.back * back);
+  }
+  function blockedByStatic(m, s, x, y) {
+    var i;
+    var trees = m.trees || [];
+    for (i = 0; i < trees.length; i++) if (Math.hypot(x - trees[i].x, y - trees[i].y) < s.r + trees[i].r) return true;
+    var walls = m.walls || [];
+    for (i = 0; i < walls.length; i++) if (itemDist(walls[i], x, y) < s.r) return true;
+    var items = spotItems(m) || [];
+    for (i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.kind === 'pillar' || it.kind === 'hive' || it.kind === 'vine') if (itemDist(it, x, y) < s.r) return true;
+    }
+    return false;
+  }
+  function runQuake(m) {
+    var q = m.quake;
+    m.quake = null;
+    var d = DIRS[q.dir] || DIRS[0];
+    var dist = quakeDist(m);
+    var order = m.stones.filter(function (st) { return st.alive && !st.clone; });
+    order.sort(function (a, b) { return (b.x * d[0] + b.y * d[1]) - (a.x * d[0] + a.y * d[1]) || a.id - b.id; }); // 미는 쪽 앞에 있는 돌부터
+    var moved = [];
+    var gone = [];
+    var holes = holesOf(m) || [];
+    var fenceTop = newOn(m) && fenceUp(m, 1), fenceBottom = newOn(m) && fenceUp(m, 0);
+    order.forEach(function (s) {
+      var step = 2;
+      var x = s.x, y = s.y;
+      for (var t = 0; t < dist; t += step) {
+        var nx = x + d[0] * Math.min(step, dist - t), ny = y + d[1] * Math.min(step, dist - t);
+        if (blockedByStatic(m, s, nx, ny)) break;
+        var hit = false;
+        for (var k = 0; k < moved.length; k++) if (Math.hypot(nx - moved[k].x, ny - moved[k].y) < s.r + moved[k].r) { hit = true; break; }
+        if (hit) break;
+        if ((fenceBottom && ny + s.r > H && d[1] > 0) || (fenceTop && ny - s.r < 0 && d[1] < 0)) break; // 울타리가 막는다
+        x = nx;
+        y = ny;
+        if (x < 0 || x > W || y < 0 || y > H) break;
+      }
+      s.x = x;
+      s.y = y;
+      var out = x < 0 || x > W || y < 0 || y > H;
+      for (var h = 0; h < holes.length && !out; h++) if (Math.hypot(x - holes[h].x, y - holes[h].y) < holes[h].r) out = true;
+      if (out) gone.push(s);
+      else moved.push(s);
+    });
+    emit(m, { type: 'quake', player: q.by, dir: q.dir, dist: dist });
+    gone.forEach(function (s) { dropStone(m, s); });
+    return gone;
+  }
+  // 차례가 넘어갈 때(경기에서만): 큰 흔들림(상대 차례가 한 번 지난 뒤)과 상어. 빠진 돌 목록
+  // 큰 흔들림은 고른 사람의 상대 차례가 끝나는 순간 일어난다(고른 뒤 처음으로)
+  function prismTurnPassInfo(m, ended) {
+    var info = { lost: [], by: null, reason: null };
+    var any = false;
+    if (m.quake && ended === 1 - m.quake.by) {
+      info.by = m.quake.by;
+      info.reason = 'quake';
+      info.lost = info.lost.concat(runQuake(m));
+      any = true;
+    }
+    var bit = tickShark(m);
+    if (bit) {
+      info.lost = info.lost.concat(bit);
+      if (info.by === null) info.by = m.shark.by;
+      if (!info.reason) info.reason = 'shark';
+      any = true;
+    }
+    return any && info.lost.length ? info : null;
+  }
+  // 차례 밖에서 돌이 빠진 뒤 판이 끝나는지(왕관, 끝장, 돌 0개). 끝났으면 true
+  function prismEndCheck(m, lost, by, reason) {
+    var cnt = [0, 0], crown = [false, false];
+    lost.forEach(function (s) { cnt[s.owner]++; if (s.aug === 'crown') crown[s.owner] = true; });
+    var loser = null, why = reason;
+    if (crown[0] || crown[1]) { loser = crown[0] && crown[1] ? by : crown[0] ? 0 : 1; why = 'crown'; }
+    else if (m.sudden && (cnt[0] || cnt[1])) { loser = cnt[0] > cnt[1] ? 0 : cnt[1] > cnt[0] ? 1 : by; why = 'sudden'; }
+    if (loser !== null) { endRound(m, 1 - loser, false, false, why); return true; }
+    var a0 = aliveCount(m, 0), a1 = aliveCount(m, 1);
+    if (a0 === 0 || a1 === 0) {
+      if (a0 === 0 && a1 === 0) endRound(m, null, true, false, reason);
+      else endRound(m, a0 > 0 ? 0 : 1, false, false, reason);
+      return true;
+    }
+    return false;
+  }
+  // 판을 끝낸다. 예전 판과 같은 칸 순서를 지킨다(reason 은 있을 때만)
+  function endRound(m, w, redo, limit, reason) {
+    m.shot = null;
+    if (redo) {
+      m.lastRound = { winner: null, redo: true, limit: limit };
+      if (reason) m.lastRound.reason = reason;
+      m.phase = 'roundOver';
+      emit(m, { type: 'roundOver', winner: null, redo: true, limit: limit, reason: reason || null });
+      return;
+    }
+    m.wins[w]++;
+    m.lastRound = { winner: w, redo: false, limit: limit };
+    if (reason) m.lastRound.reason = reason;
+    if (m.wins[w] >= C.WINS_NEEDED) {
+      m.winner = w;
+      m.phase = 'matchOver';
+      emit(m, { type: 'matchOver', winner: w, reason: reason || null });
+    } else {
+      m.phase = 'roundOver';
+      emit(m, { type: 'roundOver', winner: w, redo: false, reason: reason || null });
+    }
+  }
+  // 72 벌목: 굴러가는 나무. 돌과 같은 마찰로 느려지고, 돌을 밀고, 벽과 다른 나무에 튕기고, 멈추면 다시 나무로 선다
+  function lumberOwner(m) {
+    if (!prismOn(m) || mapOf(m) !== 'forest' || !m.shot) return -1;
+    return owns(m, m.shot.player, 'lumber') ? m.shot.player : -1;
+  }
+  function uproot(m, s, j) {
+    var t = m.trees[j];
+    var ml = BY_ID.lumber.value.mass;
+    var dx = t.x - s.x, dy = t.y - s.y, dd = Math.sqrt(dx * dx + dy * dy) || 1;
+    var nx = dx / dd, ny = dy / dd;
+    var log = { x: t.x, y: t.y, r: t.r, mass: ml, vx: 0, vy: 0 };
+    var vrel = (log.vx - s.vx) * nx + (log.vy - s.vy) * ny;
+    if (vrel >= 0) return false;
+    m.trees.splice(j, 1);
+    var e = m.settings.bounce;
+    var jimp = (-(1 + e) * vrel) / (1 / s.mass + 1 / ml);
+    s.vx -= (jimp / s.mass) * nx;
+    s.vy -= (jimp / s.mass) * ny;
+    log.vx += (jimp / ml) * nx;
+    log.vy += (jimp / ml) * ny;
+    m.logs.push(log);
+    emit(m, { type: 'uproot', x: t.x, y: t.y, player: m.shot.player });
+    return true;
+  }
+  function logPhysics(m, decel, damp) {
+    var logs = m.logs;
+    if (!logs || !logs.length) return;
+    var e = m.settings.bounce;
+    for (var i = logs.length - 1; i >= 0; i--) {
+      var L = logs[i];
+      var sp = Math.sqrt(L.vx * L.vx + L.vy * L.vy);
+      var ns = sp - decel * DT - damp * sp * DT;
+      if (ns <= C.STOP_SPEED) { // 멈추면 그 자리에 다시 나무로 선다
+        logs.splice(i, 1);
+        m.trees.push({ x: L.x, y: L.y, r: L.r });
+        emit(m, { type: 'replant', x: L.x, y: L.y });
+        continue;
+      }
+      L.vx *= ns / sp;
+      L.vy *= ns / sp;
+      L.x += L.vx * DT;
+      L.y += L.vy * DT;
+      if (L.x < 0 || L.x > W || L.y < 0 || L.y > H) { // 판 밖으로 나가면 사라진다
+        logs.splice(i, 1);
+        emit(m, { type: 'logOut', x: L.x, y: L.y });
+        continue;
+      }
+      // 돌을 민다(무거운 몸끼리 부딪힘)
+      for (var k = 0; k < m.stones.length; k++) {
+        var s = m.stones[k];
+        if (!s.alive) continue;
+        var dx = s.x - L.x, dy = s.y - L.y, d = Math.sqrt(dx * dx + dy * dy), mind = s.r + L.r;
+        if (d >= mind) continue;
+        var nx = d > 1e-9 ? dx / d : 1, ny = d > 1e-9 ? dy / d : 0;
+        var ov = mind - d, tm = s.mass + L.mass;
+        L.x -= nx * ov * (s.mass / tm);
+        L.y -= ny * ov * (s.mass / tm);
+        s.x += nx * ov * (L.mass / tm);
+        s.y += ny * ov * (L.mass / tm);
+        var vrel = (s.vx - L.vx) * nx + (s.vy - L.vy) * ny;
+        if (vrel < 0) {
+          var jimp = (-(1 + e) * vrel) / (1 / s.mass + 1 / L.mass);
+          L.vx -= (jimp / L.mass) * nx;
+          L.vy -= (jimp / L.mass) * ny;
+          s.vx += (jimp / s.mass) * nx;
+          s.vy += (jimp / s.mass) * ny;
+          capSpeed(s);
+          if (-vrel > 60) emit(m, { type: 'hit', x: L.x + nx * L.r, y: L.y + ny * L.r, power: Math.min(1, -vrel / (C.V_MAX * K)), heavy: true, hx: L.x, hy: L.y });
+        }
+      }
+      // 서 있는 나무와 솟는 벽에 튕긴다
+      var tr = m.trees || [];
+      for (var t = 0; t < tr.length; t++) bounceCircle(L, tr[t].x, tr[t].y, tr[t].r, e);
+      var ws = m.walls || [];
+      for (var w = 0; w < ws.length; w++) bounceSeg(L, ws[w], 1, false);
+    }
+  }
+  // 샷이 시간 한도로 멈출 때 굴러가던 나무는 그 자리에 선다
+  function settleLogs(m) {
+    if (!m.logs || !m.logs.length) return;
+    m.logs.forEach(function (L) {
+      if (L.x >= 0 && L.x <= W && L.y >= 0 && L.y <= H) m.trees.push({ x: L.x, y: L.y, r: L.r });
+    });
+    m.logs = [];
   }
 
   function thinOn(m) { return m.mode === 'match' && m.settings.longRound === 'thin'; } // 예전 판이 저장한 경기(칸 없음)는 살얼음 없이
@@ -799,6 +1153,7 @@
 
   // withPick: true(둘 다 고른다) / 사람 번호(그 사람만) / false(아무도 안 고른다)
   function beginRound(m, withPick) {
+    roundOnlyClear(m); // 7판 프리즘(왕관, 끝장, 상어 등)은 판이 바뀌면 사라진다
     m.roundMem = [{}, {}];
     m.turnMem = [{}, {}];
     m.roundTurns = [0, 0]; // 이번 판에 각자 끝낸 차례 수
@@ -839,7 +1194,7 @@
     var all = poolKindOf(m) === 'all';
     var stoneOk = null;
     return AUGMENTS.filter(function (a) {
-      if (have[a.id] || a.excluded || ((a.trial || a.newSet || a.mapSet) && !all) || (a.newSet && !newOn(m)) || !mapFits(m, a)) return false;
+      if (have[a.id] || a.excluded || ((a.trial || a.newSet || a.mapSet || a.prismSet) && !all) || (a.newSet && !newOn(m)) || (a.prismSet && !prismOn(m)) || !mapFits(m, a)) return false;
       if (a.target === 'stone') {
         if (stoneOk === null) stoneOk = stoneSlotsNow(m, p).length > 0;
         return stoneOk;
@@ -852,7 +1207,7 @@
   function openPick(m, pickers, mid) {
     pickers = pickers.filter(function (p) { return poolFor(m, p).length > 0; });
     if (!pickers.length) return false;
-    var grade = rand(m) < SILVER_RATE ? 'silver' : 'gold'; // 세 장이 같은 등급. 판 시작은 둘이 같은 등급
+    var grade = rollGrade(m); // 세 장이 같은 등급. 판 시작은 둘이 같은 등급
     m.pick = { player: pickers[0], queue: pickers.slice(1), offer: [], rerolled: [], discarded: [], mid: !!mid, grade: grade };
     m.pick.offer = drawOffer(m, pickers[0], [], grade);
     m.pick.rerolled = m.pick.offer.map(function () { return false; });
@@ -908,7 +1263,13 @@
     if (grade) {
       // 그 등급에서 셋. 모자라면 다른 등급에서 채운다
       var same = shuffle(pool.filter(function (id) { return BY_ID[id].grade === grade; }), m);
-      var other = shuffle(pool.filter(function (id) { return BY_ID[id].grade !== grade; }), m);
+      var other;
+      if (grade === 'prism') {
+        // 프리즘이 모자라면 금에서, 그래도 모자라면 은에서
+        other = shuffle(pool.filter(function (id) { return BY_ID[id].grade === 'gold'; }), m).concat(shuffle(pool.filter(function (id) { return BY_ID[id].grade === 'silver'; }), m));
+      } else {
+        other = shuffle(pool.filter(function (id) { return BY_ID[id].grade !== grade; }), m);
+      }
       return same.concat(other).slice(0, 3);
     }
     var fresh = shuffle(pool.filter(function (id) { return avoid.indexOf(id) < 0; }), m);
@@ -944,15 +1305,17 @@
     return rerollCandidates(m, i).length > 0;
   }
 
-  function grantAugment(m, p, id, stoneIdx, spot) {
+  function grantAugment(m, p, id, stoneIdx, spot, dir) {
     var a = BY_ID[id];
     if (!a) throw new Error('없는 증강: ' + id);
     var entry = { id: id, stone: a.target === 'stone' ? (stoneIdx === undefined ? null : stoneIdx) : null };
     if (a.target === 'spot') entry.spot = { x: spot.x, y: spot.y }; // 구멍처럼 판의 자리에 거는 증강
+    if (a.target === 'dir') entry.dir = dir >= 0 && dir <= 3 ? dir : p === 0 ? 0 : 2; // 큰 흔들림: 밀 방향(안 주면 상대 쪽)
     m.owned[p].push(entry);
     if (a.toggle) m.toggles[p][id] = !!a.toggle.default;
     applyStoneAugments(m);
     if (a.spotKind === 'reinforce' && entry.spot) addReinforce(m, p, entry.spot);
+    if (a.prismSet) prismGrant(m, p, id, entry);
     checkSynergy(m);
   }
 
@@ -985,6 +1348,7 @@
     m.giftWait = [];
     if (m.giftSeq === undefined) m.giftSeq = 0;
     if (giftModeOf(m) === 'off' || m.mode !== 'match') return;
+    if (scatterOn(m)) { scatterGifts(m); return; }
     // 선물 수는 판 넓이에 맞춘다: 보통 3, 넓게 4, 아주 넓게 5(가운데 가로줄, 두 사람에게서 같은 거리)
     var size = (m.settings && m.settings.boardSize) || 'normal';
     var xs = size === 'huge' ? [0.12, 0.31, 0.5, 0.69, 0.88] : size === 'wide' ? [0.14, 0.38, 0.62, 0.86] : [0.2, 0.5, 0.8];
@@ -996,11 +1360,44 @@
       m.giftWait.push(1);
     });
   }
+  // 7판 선물 흩어 놓기(맵 요소를 넣은 경기): 판 시작 선물은 세로 0.25~0.75 띠의 씨앗 난수 자리에, 판 가운데를 두고 맞은편에 짝으로.
+  // 홀수면 남는 하나는 가운데 가로줄의 아무 가로 자리. 다시 생기는 띠는 0.2~0.8(임시 값)
+  var SCATTER = { band: [0.25, 0.75], respawn: [0.2, 0.8] };
+  function scatterOn(m) { return mapOn(m) && m.settings.scatter !== 'off'; }
+  function scatterGifts(m) {
+    var size = (m.settings && m.settings.boardSize) || 'normal';
+    var n = size === 'huge' ? 5 : size === 'wide' ? 4 : 3; // 개수는 그대로
+    var gr = giftRadius(m);
+    var lo = gr + 10, span = W - 2 * (gr + 10);
+    for (var k = 0; k < Math.floor(n / 2); k++) {
+      var ok = false;
+      for (var t = 0; t < 40 && !ok; t++) {
+        var x = lo + rand(m) * span;
+        var y = H * (SCATTER.band[0] + rand(m) * (0.5 - SCATTER.band[0]));
+        var x2 = W - x, y2 = H - y;
+        if (Math.hypot(x - x2, y - y2) < 2 * gr + 10) continue;
+        if (!giftFree(m, x, y) || !giftFree(m, x2, y2)) continue;
+        m.gifts.push({ id: ++m.giftSeq, x: x, y: y });
+        m.gifts.push({ id: ++m.giftSeq, x: x2, y: y2 });
+        ok = true;
+      }
+      if (!ok) { m.giftWait.push(1); m.giftWait.push(1); }
+    }
+    if (n % 2) {
+      var done = false;
+      for (var u = 0; u < 40 && !done; u++) {
+        var cx = lo + rand(m) * span;
+        if (giftFree(m, cx, H / 2)) { m.gifts.push({ id: ++m.giftSeq, x: cx, y: H / 2 }); done = true; }
+      }
+      if (!done) m.giftWait.push(1);
+    }
+  }
   function giftSpot(m) {
     var gr = giftRadius(m);
+    var band = scatterOn(m) ? SCATTER.respawn : GIFT.band;
     for (var t = 0; t < 30; t++) {
       var x = gr + 10 + rand(m) * (W - 2 * (gr + 10));
-      var y = H * (GIFT.band[0] + rand(m) * (GIFT.band[1] - GIFT.band[0]));
+      var y = H * (band[0] + rand(m) * (band[1] - band[0]));
       if (giftFree(m, x, y)) return { x: x, y: y };
     }
     return null;
@@ -1024,7 +1421,7 @@
     var slotFree = freeStoneSlots(m, p).indexOf(s.idx) >= 0;
     var pool = poolFor(m, p).filter(function (id) {
       var a = BY_ID[id];
-      return a.target !== 'spot' && (a.target !== 'stone' || slotFree);
+      return a.target !== 'spot' && a.target !== 'dir' && a.grade !== 'prism' && (a.target !== 'stone' || slotFree);
     });
     var silver = pool.filter(function (id) { return BY_ID[id].grade === 'silver'; });
     return silver.length ? silver : pool;
@@ -1032,6 +1429,11 @@
   // 돌 s 가 i 번째 상자에 닿았다(물리 계산 도중)
   function openGift(m, i, s) {
     var g = m.gifts.splice(i, 1)[0];
+    if (g.sack) { // 산타 자루 선물: 다시 생기지 않는다
+      if (m.shot) m.shot.gifts = (m.shot.gifts || 0) + 1;
+      openSack(m, g, s);
+      return;
+    }
     m.giftWait.push(GIFT.respawnTurns);
     var p = s.owner;
     var id = null;
@@ -1189,7 +1591,7 @@
     var mid = !!m.pick.mid;
     while (m.pick.queue.length) {
       var next = m.pick.queue.shift();
-      if (mid) m.pick.grade = rand(m) < SILVER_RATE ? 'silver' : 'gold'; // 판 중간 고르기는 사람마다 새로 굴린다
+      if (mid) m.pick.grade = rollGrade(m); // 판 중간 고르기는 사람마다 새로 굴린다
       var offer = drawOffer(m, next, [], m.pick.grade);
       if (!offer.length) continue;
       m.pick.player = next;
@@ -1278,7 +1680,12 @@
           if (!a.spot || !spotOk(m, Number(a.spot.x), Number(a.spot.y), a.id)) return fail('그 자리에는 뚫을 수 없다');
           spot = { x: Number(a.spot.x), y: Number(a.spot.y) };
         }
-        grantAugment(m, p, a.id, slot, spot);
+        var dirPick;
+        if (aug.target === 'dir') {
+          dirPick = Number(a.dir);
+          if (a.dir !== undefined && !(dirPick >= 0 && dirPick <= 3 && Math.floor(dirPick) === dirPick)) return fail('방향이 아니다');
+        }
+        grantAugment(m, p, a.id, slot, spot, dirPick);
         emit(m, { type: 'picked', player: p, id: a.id, stone: slot });
         advancePick(m);
         return { ok: true };
@@ -1657,6 +2064,7 @@
     }
 
     if (maps) mapPhysics(m); // 나무, 벌집, 솟는 벽, 덩굴, 굴뚝, 소용돌이
+    if (maps && m.logs && m.logs.length) logPhysics(m, decel, damp); // 벌목: 굴러가는 나무
 
     // 지뢰: 누구 돌이든 닿으면 터져 둘레를 밀어내고 사라진다
     var mines = spotItems(m, 'mine');
@@ -1742,6 +2150,7 @@
   }
 
   function allStopped(m) {
+    if (m.logs && m.logs.length) return false; // 굴러가는 나무가 멈출 때까지
     for (var i = 0; i < m.stones.length; i++) {
       var s = m.stones[i];
       if (!s.alive) continue;
@@ -1771,6 +2180,7 @@
     }
     if (stopped) {
       m.stones.forEach(function (s) { s.vx = 0; s.vy = 0; });
+      settleLogs(m);
       resolveShot(m);
     }
   }
@@ -1805,6 +2215,7 @@
     // 2. 판 밖으로 나간 돌을 나간 순서대로 탈락 처리한다. 낙하산이 남아 있으면 되돌린다.
     var out = m.stones.filter(function (s) { return s.pendingFall; });
     out.sort(function (a, b) { return a.fallTime - b.fallTime || a.id - b.id; });
+    var lostNow = [0, 0], crownFell = [false, false]; // 7판: 이번 샷에 실제로 잃은 돌(끝장), 왕관 돌
     out.forEach(function (s) {
       var saved = runHook(m, s.owner, 'fall', s, true).some(Boolean);
       if (!saved && m.mode === 'match' && synergy(m, s.owner, 'survive')) {
@@ -1823,6 +2234,8 @@
       }
       s.pendingFall = false;
       s.alive = false;
+      lostNow[s.owner]++;
+      if (s.aug === 'crown') crownFell[s.owner] = true;
       if (m.turnLoss) m.turnLoss[s.owner] = true;
       if (s.owner === shot.player) shot.ownFell++;
       else shot.oppFell++;
@@ -1839,6 +2252,11 @@
     // 증강 시험판: 차례와 승패가 없다. 연타는 알림만 보인다.
     if (m.mode === 'sandbox') {
       dropClones();
+      if (prismOn(m)) {
+        // 시험판에는 차례가 없어 샷마다 한 차례로 센다(큰 흔들림은 고른 뒤 첫 샷이 끝나면, 상어는 세 샷마다)
+        if (m.quake) runQuake(m);
+        tickShark(m);
+      }
       runHook(m, shot.player, 'afterShot', null, true);
       m.turnMem[shot.player] = {};
       m.shot = null;
@@ -1853,26 +2271,25 @@
     var a0 = aliveCount(m, 0);
     var a1 = aliveCount(m, 1);
     var atLimit = thinOn(m) && m.roundShots >= thinLimitOf(m) && a0 > 0 && a1 > 0;
+    // 7판: 왕관 돌이 빠지면 그 주인이, 끝장이 걸린 판은 이번 샷에 돌을 더 많이 잃은 쪽(같으면 친 사람)이 진다
+    if (prismOn(m)) {
+      var forcedLoser = null, why = null;
+      if (crownFell[0] || crownFell[1]) { forcedLoser = crownFell[0] && crownFell[1] ? shot.player : crownFell[0] ? 0 : 1; why = 'crown'; }
+      else if (m.sudden && (lostNow[0] || lostNow[1])) { forcedLoser = lostNow[0] > lostNow[1] ? 0 : lostNow[1] > lostNow[0] ? 1 : shot.player; why = 'sudden'; }
+      if (forcedLoser !== null) {
+        dropClones();
+        endRound(m, 1 - forcedLoser, false, false, why);
+        return;
+      }
+    }
     if (a0 === 0 || a1 === 0 || atLimit) {
       m.shot = null;
       dropClones();
       if ((a0 === 0 && a1 === 0) || (atLimit && a0 === a1)) {
-        m.lastRound = { winner: null, redo: true, limit: atLimit };
-        m.phase = 'roundOver';
-        emit(m, { type: 'roundOver', winner: null, redo: true, limit: atLimit });
+        endRound(m, null, true, atLimit);
         return;
       }
-      var w = atLimit ? (a0 > a1 ? 0 : 1) : a0 > 0 ? 0 : 1;
-      m.wins[w]++;
-      m.lastRound = { winner: w, redo: false, limit: atLimit };
-      if (m.wins[w] >= C.WINS_NEEDED) {
-        m.winner = w;
-        m.phase = 'matchOver';
-        emit(m, { type: 'matchOver', winner: w });
-      } else {
-        m.phase = 'roundOver';
-        emit(m, { type: 'roundOver', winner: w, redo: false });
-      }
+      endRound(m, atLimit ? (a0 > a1 ? 0 : 1) : a0 > 0 ? 0 : 1, false, atLimit);
       return;
     }
 
@@ -1887,6 +2304,14 @@
 
     // 킬하면 고른다: 내 차례에 상대 돌을 실제로 떨어뜨린 샷(낙하산으로 돌아온 돌은 안 센다)
     if (m.killPicks && shot.oppFell > 0) m.killPicks[shot.player]++;
+    if (prismOn(m) && m.killPicks && shot.oppFell > 0) {
+      // 64 왕관: 왕관 돌로 친 킬은 고르기가 둘
+      var cs = stoneById(m, shot.stoneId);
+      if (cs && cs.aug === 'crown' && cs.owner === shot.player) {
+        m.killPicks[shot.player]++;
+        emit(m, { type: 'crownKill', player: shot.player, x: cs.x, y: cs.y });
+      }
+    }
     if (shot.bet) settleBet(m, shot);
 
     // 4. 연타 같은 afterShot
@@ -1897,10 +2322,14 @@
     if (!extra) {
       dropClones();
       if (m.roundTurns) m.roundTurns[m.turn]++;
+      var ended = m.turn;
       m.turn = 1 - m.turn;
       m.turnMem[m.turn] = {};
       tickGifts(m);
       tickWalls(m); // 솟는 벽(맵 요소를 넣은 경기만)
+      // 7판: 큰 흔들림(상대 차례가 한 번 지난 뒤), 상어. 이 탈락으로는 고르기가 안 열린다
+      var pt = prismOn(m) ? prismTurnPassInfo(m, ended) : null;
+      if (pt && prismEndCheck(m, pt.lost, pt.by, pt.reason)) return;
     }
     m.phase = 'aim';
     if (!extra && openPick(m, midPickers(m), true)) return;
@@ -1913,7 +2342,7 @@
   function createSandbox(settings, seed) {
     var m = baseMatch(settings, seed, 'sandbox');
     m.sandboxOn = {};
-    AUGMENTS.forEach(function (a) { if (!a.excluded && (!a.newSet || newOn(m)) && mapFits(m, a)) m.sandboxOn[a.id] = false; });
+    AUGMENTS.forEach(function (a) { if (!a.excluded && (!a.newSet || newOn(m)) && (!a.prismSet || prismOn(m)) && mapFits(m, a)) m.sandboxOn[a.id] = false; });
     sandboxReset(m);
     return m;
   }
@@ -1927,16 +2356,23 @@
   }
 
   function sandboxSet(m, id, on) {
-    if (m.mode !== 'sandbox' || !BY_ID[id] || BY_ID[id].excluded || (BY_ID[id].newSet && !newOn(m)) || !mapFits(m, BY_ID[id])) return false;
+    if (m.mode !== 'sandbox' || !BY_ID[id] || BY_ID[id].excluded || (BY_ID[id].newSet && !newOn(m)) || (BY_ID[id].prismSet && !prismOn(m)) || !mapFits(m, BY_ID[id])) return false;
     if (m.phase === 'moving') return false;
     m.sandboxOn[id] = !!on;
     m.owned[0] = [];
     m.toggles[0] = {};
     m.stones = m.stones.filter(function (st) { return !st.extra; }); // 지원군 돌은 다시 놓는다
+    if (prismOn(m)) {
+      // 프리즘은 다시 줄 때 새로 건다(자루 선물은 다시 떨어진다). 끈 것은 판에서 없앤다
+      if (m.gifts) m.gifts = m.gifts.filter(function (g) { return !g.sack; });
+      if (!m.sandboxOn.sudden) m.sudden = null;
+      if (!m.sandboxOn.shark) m.shark = null;
+      m.quake = null;
+    }
     var used = {};
     quietSyn = true;
     AUGMENTS.forEach(function (a) {
-      if (!m.sandboxOn[a.id] || a.excluded || (a.newSet && !newOn(m)) || !mapFits(m, a)) return;
+      if (!m.sandboxOn[a.id] || a.excluded || (a.newSet && !newOn(m)) || (a.prismSet && !prismOn(m)) || !mapFits(m, a)) return;
       var slot;
       var spot;
       if (a.target === 'stone') {
@@ -2047,7 +2483,7 @@
 
   var API = {
     // 게임 판 이름. 공개 주소에 새로 올릴 때마다 바꾼다. 두 기기의 판이 다르면 online.js 가 "새로 고침해 주세요"를 띄운다
-    BUILD: '2026-12-09b',
+    BUILD: '2026-12-09c',
     W: W,
     H: H,
     DT: DT,
@@ -2078,6 +2514,10 @@
     GIFT: GIFT,
     SYN: SYN,
     MAPS: MAPS,
+    prismOn: prismOn,
+    quakeDist: quakeDist,
+    DIRS: DIRS,
+    SCATTER: SCATTER,
     mapOn: mapOn,
     mapOf: mapOf,
     mapFits: mapFits,

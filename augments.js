@@ -10,9 +10,11 @@
  *            6판: chimney 굴뚝 / raft 뗏목 / whirl 소용돌이 / vine 덩굴 / hive 벌집
  *   map      6판: 맵 요소를 넣은 경기에서 이 맵에서만 뜬다('xmas' 크리스마스 / 'sea' 바다 / 'forest' 숲). mapName·mapDesc·mapShort 는 그 맵에서 쓰는 이름과 글
  *   mapSet   6판에 새로 만든 맵 증강. 설정 "맵 요소: 빼기"면 안 나온다
+ *   prismSet 7판 프리즘(grade 'prism'). 설정 "프리즘: 빼기"면 안 나온다. roundOnly 면 판이 바뀌면 사라진다
  *   aim      화면의 겨냥에 거는 값. wobble(흔들림 폭 배수)
  *   target   'stone' 이면 고른 사람이 자기 돌 하나에 붙인다. 'player' 면 사람에게 붙는다.
  *            'spot' 이면 판의 자리 하나에 건다(고르는 자료에 spot: { x, y }, 경기 끝까지 남는다)
+ *            'dir' 이면 고른 뒤 방향 하나를 고른다(고르는 자료에 dir: 0 위 / 1 오른쪽 / 2 아래 / 3 왼쪽, 판 좌표)
  *   color    화면에서 이 증강을 나타내는 색
  *   mark     돌에 붙는 증강이면 돌 위에 쓸 글자
  *   trial    true 면 시험 증강. 설정의 "시험 증강 섞기"를 켰을 때만 선택지에 나온다(증강 시험판에서는 늘)
@@ -679,6 +681,108 @@
       color: '#f9a825',
       mark: '벌',
       value: { r: 0.9, zone: 0.5, period: 0.5, wobble: 2 } // 반지름(돌 반지름 배), 쏘인 차례의 가운데 칸 배수, 왔다 갔다 시간 배수, 흔들리는 화살표 폭 배수
+    },
+
+    // ---------- 12/9 7판: 프리즘(임시 묶음, plan.md 7판). 판 전체에 큰 일이 벌어지고 고른 사람도 같이 걸린다. 설정 "프리즘: 빼기"면 안 나온다 ----------
+    // roundOnly: 판이 바뀌면 사라진다(경기 끝까지 넘기기여도)
+    {
+      id: 'crown',
+      no: 64,
+      name: '왕관',
+      desc: '내 돌 하나에 왕관을 씌운다. 왕관 돌을 쳐서 상대 돌을 떨어뜨리면 그 킬의 고르기가 둘이 된다. 왕관 돌이 떨어지면 그 판을 바로 진다. 판이 바뀌면 사라진다.',
+      short: '왕관 돌로 킬하면 고르기 둘. 왕관 돌이 빠지면 그 판을 진다.',
+      grade: 'prism',
+      axis: 'gamble',
+      prismSet: true,
+      roundOnly: true,
+      target: 'stone',
+      color: '#ffb300',
+      mark: '왕',
+      stone: { mass: 1, flick: 1 }
+    },
+    {
+      id: 'sudden',
+      no: 65,
+      name: '끝장',
+      desc: '고르는 순간부터 이 판은 다음에 돌을 잃는 사람이 진다(누가 쳤든). 한 샷에 둘 다 잃으면 더 많이 잃은 쪽이, 같으면 친 사람이 진다. 낙하산 등으로 돌아온 돌은 안 센다.',
+      short: '이 판은 다음에 돌을 잃는 사람이 진다.',
+      grade: 'prism',
+      axis: 'gamble',
+      prismSet: true,
+      roundOnly: true,
+      target: 'player',
+      color: '#d50000',
+      hooks: {
+        status: function (ctx) { return ctx.match.sudden ? '다음에 잃으면 진다' : ''; }
+      }
+    },
+    {
+      id: 'shark',
+      no: 70,
+      name: '상어',
+      desc: '이 판 끝까지 상어 지느러미가 판 둘레를 돈다. 차례가 세 번 넘어갈 때마다 가장자리에 가장 가까운 돌 하나를 물어 간다(누구 돌이든). 물기 한 차례 전에 그 돌에 표시가 뜬다. 이 탈락으로는 고르기가 안 열린다.',
+      short: '세 차례마다 가장자리에 가장 가까운 돌을 상어가 물어 간다.',
+      grade: 'prism',
+      axis: 'board',
+      map: 'sea',
+      mapSet: true,
+      prismSet: true,
+      roundOnly: true,
+      target: 'player',
+      color: '#546e7a',
+      value: { every: 3 }, // 차례가 몇 번 넘어갈 때마다 무나
+      hooks: {
+        status: function (ctx) { var sh = ctx.match.shark; return sh ? '다음 물기까지 ' + (3 - (sh.turns % 3)) + '차례' : ''; }
+      }
+    },
+    {
+      id: 'quake',
+      no: 66,
+      name: '큰 흔들림',
+      mapNames: { xmas: '눈사태', sea: '해일', forest: '돌풍' }, // 맵마다 이름과 그림이 다르다
+      desc: '밀 방향 하나를 고른다. 판 가장자리에 예고가 뜨고, 상대 차례가 한 번 지난 뒤 판 위의 모든 돌(내 돌도)이 그 방향으로 돌 지름 둘만큼 밀린다. 가장자리를 넘으면 빠진다. 벽과 나무에 막히면 거기서 선다.',
+      short: '상대 차례 뒤 모든 돌이 고른 방향으로 크게 밀린다.',
+      grade: 'prism',
+      axis: 'board',
+      prismSet: true,
+      roundOnly: true,
+      target: 'dir', // 고른 뒤 판에서 밀 방향을 누른다(판 가운데에서 누른 쪽)
+      placeVerb: '밀',
+      color: '#5e35b1',
+      value: { dist: 4, back: 0.9 } // 미는 거리: 돌 반지름의 4배(지름 둘). 뒷줄 돌이 안 빠지게 뒷줄 거리의 0.9배를 넘지 않는다
+    },
+    {
+      id: 'sack',
+      no: 68,
+      name: '산타 자루',
+      desc: '판의 빈 자리에 선물 다섯이 더 떨어진다. 이 다섯은 금 증강을 준다. 다섯 가운데 하나는 석탄이라 연 사람이 가진 증강 하나를 잃는다. 겉으로는 구별되지 않는다. 누구 돌이든 연다.',
+      short: '금 선물 다섯이 떨어진다. 하나는 석탄(증강 하나를 잃는다).',
+      grade: 'prism',
+      axis: 'gamble',
+      map: 'xmas',
+      mapSet: true,
+      prismSet: true,
+      roundOnly: true,
+      target: 'player',
+      color: '#c62828',
+      value: { count: 5, band: [0.2, 0.8] }
+    },
+    {
+      id: 'lumber',
+      no: 72,
+      name: '벌목',
+      desc: '이 판 끝까지, 내가 친 돌이 나무를 맞히면 나무가 뽑혀 그 방향으로 굴러간다. 굴러가는 나무는 닿는 돌을 누구 것이든 민다. 멈추면 그 자리에 다시 나무로 서고, 판 밖으로 나가면 사라진다.',
+      short: '내가 친 돌이 나무를 맞히면 나무가 뽑혀 굴러간다.',
+      grade: 'prism',
+      axis: 'attack',
+      map: 'forest',
+      mapSet: true,
+      prismSet: true,
+      roundOnly: true,
+      target: 'player',
+      color: '#6d4c41',
+      board: { lumber: true },
+      value: { mass: 3 } // 굴러가는 나무의 무게(돌의 배)
     }
   ];
 

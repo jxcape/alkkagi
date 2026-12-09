@@ -1064,6 +1064,172 @@
     g.restore();
   }
 
+  // ---------- 7판 프리즘 그림 ----------
+  // 64 왕관: 돌 위의 금관(화면 방향으로 세운다)
+  function drawCrown(g, x, y, r, ang, now) {
+    var s = r * 0.9;
+    g.save();
+    g.translate(x, y);
+    if (ang) g.rotate(ang);
+    g.translate(0, -r * 0.15);
+    var glow = 0.5 + 0.5 * Math.sin(now / 300);
+    g.shadowColor = 'rgba(255, 200, 0,' + (0.5 + 0.4 * glow) + ')';
+    g.shadowBlur = 10;
+    g.fillStyle = '#ffca28';
+    g.strokeStyle = '#8d6e00';
+    g.lineWidth = Math.max(1.2, r * 0.06);
+    g.beginPath();
+    g.moveTo(-s * 0.55, s * 0.25);
+    g.lineTo(-s * 0.6, -s * 0.25);
+    g.lineTo(-s * 0.3, 0);
+    g.lineTo(0, -s * 0.4);
+    g.lineTo(s * 0.3, 0);
+    g.lineTo(s * 0.6, -s * 0.25);
+    g.lineTo(s * 0.55, s * 0.25);
+    g.closePath();
+    g.fill();
+    g.shadowBlur = 0;
+    g.stroke();
+    var gems = ['#e53935', '#1e88e5', '#43a047'];
+    for (var i = 0; i < 3; i++) {
+      g.fillStyle = gems[i];
+      g.beginPath();
+      g.arc(-s * 0.3 + i * s * 0.3, s * 0.1, Math.max(1.5, s * 0.08), 0, Math.PI * 2);
+      g.fill();
+    }
+    g.restore();
+  }
+  // 65 끝장: 판 테두리가 붉게 숨 쉰다
+  function drawSuddenBorder(g, W, H, u, now) {
+    var pulse = 0.5 + 0.5 * Math.sin(now / 160);
+    g.save();
+    g.strokeStyle = 'rgba(255, 40, 40,' + (0.45 + 0.45 * pulse) + ')';
+    g.lineWidth = (6 + 4 * pulse) * u;
+    g.strokeRect(2 * u, 2 * u, W - 4 * u, H - 4 * u);
+    g.restore();
+  }
+  // 66 큰 흔들림 예고: 미는 쪽 가장자리에 화살 줄
+  var QUAKE_COL = { xmas: '255, 255, 255', sea: '120, 220, 255', forest: '210, 240, 160' };
+  function drawQuakeWarn(g, map, W, H, dir, u, now) {
+    var d = [[0, -1], [1, 0], [0, 1], [-1, 0]][dir] || [0, -1];
+    var col = QUAKE_COL[map] || QUAKE_COL.xmas;
+    var blink = 0.45 + 0.4 * Math.sin(now / 180);
+    var flow = (now / 1000) * 40 % 60;
+    g.save();
+    g.strokeStyle = 'rgba(' + col + ',' + blink + ')';
+    g.fillStyle = 'rgba(94, 53, 177,' + blink * 0.25 + ')';
+    g.lineWidth = 4 * u;
+    g.lineCap = 'round';
+    // 미는 쪽 가장자리 띠
+    var band = 26;
+    if (d[1] < 0) g.fillRect(0, 0, W, band);
+    else if (d[1] > 0) g.fillRect(0, H - band, W, band);
+    else if (d[0] > 0) g.fillRect(W - band, 0, band, H);
+    else g.fillRect(0, 0, band, H);
+    var along = d[1] !== 0 ? W : H;
+    var across = d[1] !== 0 ? H : W;
+    for (var a = 40; a < along; a += 80) {
+      for (var b = across - 150 + flow; b < across; b += 60) { // 미는 쪽 가장자리 가까이에만
+        var px = d[1] !== 0 ? a : (d[0] > 0 ? b : across - b);
+        var py = d[1] !== 0 ? (d[1] > 0 ? b : across - b) : a;
+        g.beginPath();
+        g.moveTo(px - d[0] * 10, py - d[1] * 10);
+        g.lineTo(px + d[0] * 10, py + d[1] * 10);
+        g.moveTo(px + d[0] * 10, py + d[1] * 10);
+        g.lineTo(px + d[0] * 2 - d[1] * 7, py + d[1] * 2 + d[0] * 7);
+        g.moveTo(px + d[0] * 10, py + d[1] * 10);
+        g.lineTo(px + d[0] * 2 + d[1] * 7, py + d[1] * 2 - d[0] * 7);
+        g.stroke();
+      }
+    }
+    g.restore();
+  }
+  // 70 상어: 판 둘레를 도는 지느러미, 물릴 돌의 표시
+  function sharkPos(W, H, now) {
+    var inset = 16;
+    var w = W - 2 * inset, h = H - 2 * inset, per = 2 * (w + h);
+    var t = ((now / 1000) * 90) % per;
+    if (t < w) return { x: inset + t, y: inset, ang: 0 };
+    t -= w;
+    if (t < h) return { x: W - inset, y: inset + t, ang: Math.PI / 2 };
+    t -= h;
+    if (t < w) return { x: W - inset - t, y: H - inset, ang: Math.PI };
+    t -= w;
+    return { x: inset, y: H - inset - t, ang: -Math.PI / 2 };
+  }
+  function drawSharkFin(g, W, H, u, now) {
+    var p = sharkPos(W, H, now);
+    g.save();
+    g.translate(p.x, p.y);
+    g.rotate(p.ang);
+    g.strokeStyle = 'rgba(255, 255, 255, 0.7)';
+    g.lineWidth = 2 * u;
+    g.beginPath();
+    g.moveTo(-26, 4);
+    g.quadraticCurveTo(-8, 10, 10, 4);
+    g.stroke();
+    g.fillStyle = '#455a64';
+    g.beginPath();
+    g.moveTo(-12, 3);
+    g.quadraticCurveTo(-2, -4, 2, -18);
+    g.quadraticCurveTo(6, -6, 12, 3);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = '#263238';
+    g.lineWidth = 1.5 * u;
+    g.stroke();
+    g.restore();
+  }
+  function drawSharkMark(g, x, y, r, u, now) {
+    var blink = 0.5 + 0.5 * Math.sin(now / 140);
+    g.save();
+    g.strokeStyle = 'rgba(255, 60, 60,' + (0.5 + 0.5 * blink) + ')';
+    g.lineWidth = 3 * u;
+    g.setLineDash([6 * u, 4 * u]);
+    g.beginPath();
+    g.arc(x, y, r + 8 + 3 * blink, 0, Math.PI * 2);
+    g.stroke();
+    g.setLineDash([]);
+    // 이빨 표시
+    g.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    for (var i = 0; i < 6; i++) {
+      var a = (i / 6) * Math.PI * 2 + now / 600;
+      var cx = x + Math.cos(a) * (r + 8), cy = y + Math.sin(a) * (r + 8);
+      g.beginPath();
+      g.moveTo(cx + Math.cos(a) * 6, cy + Math.sin(a) * 6);
+      g.lineTo(cx - Math.sin(a) * 3, cy + Math.cos(a) * 3);
+      g.lineTo(cx + Math.sin(a) * 3, cy - Math.cos(a) * 3);
+      g.closePath();
+      g.fill();
+    }
+    g.restore();
+  }
+  // 72 벌목: 굴러가는 나무(통나무 단면과 잎 조금)
+  function drawLog(g, L, u, now) {
+    g.save();
+    g.translate(L.x, L.y);
+    g.rotate((now / 120) % (Math.PI * 2));
+    g.fillStyle = '#8d5a2b';
+    g.beginPath();
+    g.arc(0, 0, L.r, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = '#d9b382';
+    g.lineWidth = 1.5 * u;
+    for (var k = 1; k < 4; k++) {
+      g.beginPath();
+      g.arc(0, 0, (L.r * k) / 4, 0, Math.PI * 2);
+      g.stroke();
+    }
+    g.fillStyle = '#43a047';
+    for (var i = 0; i < 4; i++) {
+      var a = (i / 4) * Math.PI * 2;
+      g.beginPath();
+      g.arc(Math.cos(a) * L.r, Math.sin(a) * L.r, L.r * 0.28, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.restore();
+  }
+
   root.AlkMaps = {
     BG: BG,
     drawScenery: drawScenery,
@@ -1082,6 +1248,12 @@
     drawBeesAround: drawBeesAround,
     drawSeaMine: drawSeaMine,
     drawMushroom: drawMushroom,
-    drawMud: drawMud
+    drawMud: drawMud,
+    drawCrown: drawCrown,
+    drawSuddenBorder: drawSuddenBorder,
+    drawQuakeWarn: drawQuakeWarn,
+    drawSharkFin: drawSharkFin,
+    drawSharkMark: drawSharkMark,
+    drawLog: drawLog
   };
 })(typeof window !== 'undefined' ? window : this);
